@@ -1,8 +1,40 @@
 # VoiceTrace-RS
 
 A voice agent is playing reply A when the caller interrupts. The agent requests
-a playback clear and prepares reply B. If B is ready first, should the client
-send it before the clear is confirmed?
+a playback clear and prepares reply B. VoiceTrace exercises what happens when
+B becomes ready before confirmation that the clear completed.
+
+## Day 2 loopback demo
+
+On Linux, use rustup with the repository's Rust 1.93.0 toolchain, Node 22.12
+or newer with npm, Python 3, Bash, curl and GNU timeout. Install the official
+Vobiz CLI into the ignored tools directory.
+
+```bash
+mkdir -p target/day2/tools
+npm install --prefix "$PWD/target/day2/tools" --no-save --no-audit --no-fund @vobiz/cli@0.1.3
+```
+
+Run the complete local exchange from the repository root.
+
+```bash
+bash scripts/smoke_day2.sh
+```
+
+```text
+CLI exit=0, vt exit=0
+PASS local protocol and observed order | 60 audio frames | 9600 bytes
+```
+
+The smoke test starts the service on a free loopback port and verifies the
+official CLI's commands, marker replies, and close. Rust loopback tests use
+a separate client to delay or withhold confirmation and verify precisely
+when B can reach the socket. See [Day 2 measured results](docs/day-2-results.md).
+
+To start the service directly, use `cargo run --locked -p vt -- serve --local --bind 127.0.0.1:8080`.
+It serves GET `/healthz` and WebSocket GET `/media`.
+
+## Day 1 synthetic experiment
 
 ```bash
 cargo run --locked -p vt-core --example day1
@@ -15,21 +47,10 @@ eager ok=6 risk=10 hold=0
 gated ok=12 risk=0 hold=4
 ```
 
-Times are synthetic microseconds relative to interruption. The comparison
-tests the ordering of client decisions and synthetic writes. It makes no
-claim about audio loss, handset playback, or provider performance.
-
-The Rust core accepts one typed event at a time and emits timestamped effects.
-The fixture driver supplies virtual time and records synthetic B writes.
-An offline observer checks release safety, progress, uniqueness and timeout
-effects. The Python checker independently verifies each CSV row.
-
-```bash
-cargo test --workspace --locked
-set -o pipefail
-cargo run --quiet --locked -p vt-core --example day1 -- --csv | python3 scripts/check_day1.py
-```
+Day 1 models client decisions with virtual time. Day 2 uses actual WebSocket
+frames on loopback. A live call, handset playback, and audio-loss
+measurement remain outside the experiment.
 
 - [Day 1 contract](SPEC.md)
+- [Day 1 measured results](docs/day-1-results.md)
 - [Protocol mapping](docs/protocol.md)
-- [Measured results and reproduction commands](docs/day-1-results.md)

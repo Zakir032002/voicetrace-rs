@@ -1,0 +1,16 @@
+[package]
+name = "vt"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt"] }
+vt-wire = { path = "../wire" }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio = { version = "1", features = ["time"] }
+tokio-tungstenite = "0.29"
