@@ -61,7 +61,8 @@ git diff --check
 The delayed socket test ran once with the adapter temporarily selecting
 Eager. It failed with cargo exit 101 at the pre-ack pong barrier because an
 application frame reached the socket. The gated production selection was
-restored and the complete suite rerun.
+restored and the complete suite rerun. All ten socket tests also passed in
+each of five additional runs.
 
 The first local build could read the crates.io index but could not write to
 the sandboxed Cargo cache. Populating it with `cargo fetch --locked` resolved
@@ -113,7 +114,9 @@ The table records one local execution and gives no latency guarantee.
 The existing Day 1 job now runs the expanded workspace suite and still checks
 deterministic Day 1 CSV output. The separate Day 2 job runs the synthetic
 checker tests and official smoke with the pinned dependencies and read-only
-repository permissions. [Hosted Day 2 branch runs](https://github.com/Zakir032002/voicetrace-rs/actions/workflows/ci.yml?query=branch%3Acodex%2Fday-2-vobiz-websocket)
+repository permissions. Both jobs passed on the push and pull request runs
+for implementation commit `e1bf26e`. The hosted official exchange step
+reported success. [Push CI](https://github.com/Zakir032002/voicetrace-rs/actions/runs/49141231314) · [Pull request CI](https://github.com/Zakir032002/voicetrace-rs/actions/runs/49141274619)
 
 The CLI replies to a1 as soon as it receives the checkpoint. It can therefore
 acknowledge A before the scripted interruption even though those samples
