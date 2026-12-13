@@ -4,6 +4,44 @@ A voice agent is playing reply A when the caller interrupts. The agent requests
 a playback clear and prepares reply B. VoiceTrace exercises what happens when
 B becomes ready before confirmation that the clear completed.
 
+## Day 4 deterministic replay
+
+```bash
+cargo run --locked -p vt -- replay fixtures/delayed.toml --out target/day4/demo --seed 42
+```
+
+Use a fresh output directory for each run. The delayed fixture produced an
+eager B write at +20 ms and a gated B write at +80 ms. The independent auditor
+reported `FAIL early_write` for eager and `PASS normal_release` for gated,
+with 60,000 µs of added gate wait. Both traces and `comparison.json` are
+written to the output directory. [Day 4 results and fault inputs](docs/day-4-results.md)
+
+## Day 3 offline audit
+
+From the repository root, use the pinned Rust toolchain and Python 3.
+
+```bash
+bash scripts/demo_day3.sh
+```
+
+The demo generates independent synthetic fixtures under `target/day3` and
+runs the Rust auditor.
+
+```text
+PASS normal_release | Synthetic | session Completed
+FAIL early_write | Synthetic | receipt #8 | acknowledgement #9 | 60000 us exposure | premature authorization #7 | session Completed
+INCONCLUSIVE missing_footer
+```
+
+To capture a real loopback exchange, install the Day 2 prerequisites below
+and run `bash scripts/smoke_day2.sh`. Its reported run directory contains
+`cli.json`, `app.json`, `session.jsonl`, and `audit.json` from the same official
+CLI session. The offline command is `cargo run --locked -p vt -- audit PATH --json`.
+It returns 0 for PASS, 1 for FAIL and 2 for INCONCLUSIVE.
+
+- [Trace v1 contract and privacy boundaries](docs/trace-v1.md)
+- [Day 3 measured results and verification commands](docs/day-3-results.md)
+
 ## Day 2 loopback demo
 
 On Linux, use rustup with the repository's Rust 1.93.0 toolchain, Node 22.12

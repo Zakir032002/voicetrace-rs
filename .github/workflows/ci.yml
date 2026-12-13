@@ -38,6 +38,14 @@ jobs:
             git diff --check HEAD^ HEAD
           fi
 
+      - name: Verify independent Day 3 audit cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p vt --target-dir target
+          python3 scripts/day3_cases.py target/day3/cases target/debug/vt
+          bash scripts/demo_day3.sh
+
   day2-official-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 8

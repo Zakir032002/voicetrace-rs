@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, future::ready, time::Duration};
+use std::{collections::VecDeque, future::ready, num::NonZeroU64, time::Duration};
 
 use axum::extract::ws::{Message, WebSocket, close_code};
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -8,7 +8,10 @@ use vt_core::{
     Output, Policy, StreamId, Tick, Turn,
 };
 
+use vt_trace::{Event as Record, Recorder, Source, WriteFailure};
+
 use crate::{
+    Capture,
     audio::{self, CONTENT_TYPE, SAMPLE_RATE},
     protocol::{self, Audio, Command, Incoming, ProtocolError, Start},
     report::{Observation as Seen, Outcome, Summary},
@@ -47,14 +50,27 @@ struct Session<S> {
     a_audio: String,
     b_audio: String,
     summary: Summary,
+    recorder: Option<Recorder>,
 }
 
-pub(crate) async fn run(mut socket: WebSocket, generation: u64) -> Summary {
+pub(crate) async fn run(mut socket: WebSocket, generation: u64, capture: bool) -> Capture {
+    let upgraded_at = Instant::now();
+    let mut recorder = capture.then(|| {
+        let generation = NonZeroU64::new(generation).expect("positive local generation");
+        let mut recorder = Recorder::new(Source::Loopback, generation, 256);
+        recorder.observe(0, Record::SessionStarted);
+        recorder
+    });
     let mut summary = Summary::new(generation);
     let mut message_count = 0;
     let start = timeout(
         START_LIMIT,
-        wait_for_start(&mut socket, &mut summary, &mut message_count),
+        wait_for_start(
+            &mut socket,
+            &mut summary,
+            &mut message_count,
+            recorder.as_mut().map(|recorder| (recorder, upgraded_at)),
+        ),
     )
     .await
     .unwrap_or(Err(Outcome::StartTimeout));
@@ -63,11 +79,14 @@ pub(crate) async fn run(mut socket: WebSocket, generation: u64) -> Summary {
         Err(outcome) => {
             summary.outcome = outcome;
             let _ = timeout(WRITE_LIMIT, socket.close()).await;
-            return summary;
+            let us = upgraded_at.elapsed().as_micros() as u64;
+            let trace = recorder.map(|recorder| recorder.finish(us, outcome.into()));
+            return Capture { summary, trace };
         }
     };
 
     let mut session = Session::new(socket, start.stream_id, summary);
+    session.recorder = recorder;
     let outcome = session.run_active(message_count).await;
     // Close retires work even for local failures. It has no application writes.
     let _ = session.drive(Event::Close).await;
@@ -78,13 +97,22 @@ pub(crate) async fn run(mut socket: WebSocket, generation: u64) -> Summary {
         let _ = timeout(WRITE_LIMIT, session.socket.close()).await;
     }
     session.summary.outcome = outcome;
-    session.summary
+    let end = session.tick().0;
+    let trace = session
+        .recorder
+        .take()
+        .map(|recorder| recorder.finish(end, outcome.into()));
+    Capture {
+        summary: session.summary,
+        trace,
+    }
 }
 
 async fn wait_for_start(
     socket: &mut WebSocket,
     summary: &mut Summary,
     message_count: &mut usize,
+    capture: Option<(&mut Recorder, Instant)>,
 ) -> Result<Start, Outcome> {
     loop {
         let frame = receive(socket.next().await, message_count)?;
@@ -99,6 +127,9 @@ async fn wait_for_start(
             },
             Message::Binary(_) => return Err(summary.invalid(ProtocolError::BinaryFrame)),
             Message::Close(_) => {
+                if let Some((recorder, upgraded_at)) = capture {
+                    recorder.observe(upgraded_at.elapsed().as_micros() as u64, Record::PeerClosed);
+                }
                 let _ = timeout(WRITE_LIMIT, socket.flush()).await;
                 return Err(Outcome::Disconnected);
             }
@@ -134,7 +165,7 @@ impl Session<WebSocket> {
                         Ok(Message::Close(frame)) => {
                             let now = Instant::now();
                             let at = self.tick_at(now);
-                            self.summary.observe(Seen::PeerClosed, at);
+                            self.observe(Seen::PeerClosed, at);
                             let expected = matches!(self.phase, Phase::AwaitPeerClose(deadline) if now < deadline)
                                 && frame.is_none_or(|frame| frame.code == close_code::NORMAL);
                             let ended = self.drive_at(at, Event::Close).await;
@@ -190,6 +221,7 @@ impl<S: Sink<Message> + Unpin> Session<S> {
             a_audio: audio::fixture(Turn::A),
             b_audio: audio::fixture(Turn::B),
             summary,
+            recorder: None,
         }
     }
 
@@ -200,6 +232,31 @@ impl<S: Sink<Message> + Unpin> Session<S> {
 
     fn tick(&self) -> Tick {
         self.tick_at(Instant::now())
+    }
+
+    fn record(&mut self, event: Record, at: Tick) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.observe(at.0, event);
+        }
+    }
+
+    fn observe(&mut self, seen: Seen, at: Tick) {
+        self.summary.observe(seen, at);
+        let event = match seen {
+            Seen::A1Written => Record::A1Written,
+            Seen::A1Played => Record::A1Played,
+            Seen::Interrupt => Record::Interrupt,
+            Seen::ClearWritten => Record::ClearWritten,
+            Seen::ReadyB => Record::ReadyB,
+            Seen::FirstBWritten => Record::FirstBWritten,
+            Seen::B1Written => Record::B1Written,
+            Seen::B1Played => Record::B1Played,
+            Seen::StopWritten => Record::StopWritten,
+            Seen::PeerClosed => Record::PeerClosed,
+            // Acknowledgement input and logical expiry use their own capture sites.
+            Seen::ClearAck | Seen::ClearTimeout | Seen::StartB => return,
+        };
+        self.record(event, at);
     }
 
     fn phase_wake(&self) -> Option<Instant> {
@@ -227,13 +284,13 @@ impl<S: Sink<Message> + Unpin> Session<S> {
         if self.ready_at.is_some_and(|at| now >= at) {
             self.ready_at = None;
             let at = self.tick_at(now);
-            self.summary.observe(Seen::ReadyB, at);
+            self.observe(Seen::ReadyB, at);
             return self.drive_at(at, Event::ReplyReady(Turn::B)).await;
         }
         match self.phase {
             Phase::PlayingA(at) if now >= at => {
                 let at = self.tick_at(now);
-                self.summary.observe(Seen::Interrupt, at);
+                self.observe(Seen::Interrupt, at);
                 let ready_at = now + READY_DELAY;
                 self.ready_at = Some(ready_at);
                 self.summary.ready_b_planned_us = Some(self.tick_at(ready_at).0);
@@ -263,18 +320,32 @@ impl<S: Sink<Message> + Unpin> Session<S> {
             }
             Incoming::PlayedStream { name, stream_id } => {
                 if stream_id.is_some_and(|id| id != self.stream_id) {
+                    self.record(Record::IgnoredMarker, self.tick());
                     return Ok(());
                 }
                 match name.as_str() {
                     "a1" if !matches!(self.phase, Phase::AwaitMedia | Phase::SendingA) => {
-                        self.drive(Event::PlayedMarker(self.connection, Marker::A1))
-                            .await
+                        let at = self.tick();
+                        let outputs =
+                            self.transition(at, Event::PlayedMarker(self.connection, Marker::A1))?;
+                        if !outputs
+                            .iter()
+                            .any(|output| matches!(output.effect, Effect::PlayedA(_)))
+                        {
+                            self.record(Record::StaleA1, at);
+                        }
+                        self.apply(outputs).await
+                    }
+                    "a1" => {
+                        self.record(Record::StaleA1, self.tick());
+                        Ok(())
                     }
                     "b1" if matches!(self.phase, Phase::AwaitBMarker(_)) => {
                         if self.phase_wake().is_some_and(|at| Instant::now() >= at) {
+                            self.record(Record::IgnoredMarker, self.tick());
                             return Err(Outcome::MarkerTimeout);
                         }
-                        self.summary.observe(Seen::B1Played, self.tick());
+                        self.observe(Seen::B1Played, self.tick());
                         send(
                             &mut self.socket,
                             self.end_at,
@@ -283,29 +354,38 @@ impl<S: Sink<Message> + Unpin> Session<S> {
                             },
                         )
                         .await
-                        .map_err(|()| Outcome::StopWriteFailed)?;
-                        self.summary.observe(Seen::StopWritten, self.tick());
+                        .map_err(|_| Outcome::StopWriteFailed)?;
+                        self.observe(Seen::StopWritten, self.tick());
                         self.phase = Phase::AwaitPeerClose(Instant::now() + CLOSE_LIMIT);
                         Ok(())
                     }
-                    _ => Ok(()),
+                    _ => {
+                        self.record(Record::IgnoredMarker, self.tick());
+                        Ok(())
+                    }
                 }
             }
-            Incoming::ClearedAudio { stream_id }
-                if stream_id == self.stream_id && self.clear_deadline.is_some() =>
-            {
+            Incoming::ClearedAudio { stream_id } => {
                 let at = self.tick();
+                if stream_id != self.stream_id {
+                    self.record(Record::OtherStreamAckRx, at);
+                    return Ok(());
+                }
+                self.record(Record::ClearAckRx, at);
+                if self.clear_deadline.is_none() {
+                    return Ok(());
+                }
                 let outputs = self.transition(at, Event::ClearedAudio(self.connection))?;
                 if !outputs
                     .iter()
                     .any(|output| output.effect == Effect::ClearTimeout)
                 {
-                    self.summary.observe(Seen::ClearAck, at);
+                    self.observe(Seen::ClearAck, at);
                     self.clear_deadline = None;
                 }
                 self.apply(outputs).await
             }
-            Incoming::ClearedAudio { .. } | Incoming::Dtmf => Ok(()),
+            Incoming::Dtmf => Ok(()),
         }
     }
 
@@ -334,6 +414,7 @@ impl<S: Sink<Message> + Unpin> Session<S> {
                     if connection != self.connection {
                         return Err(Outcome::CoreError);
                     }
+                    self.record(Record::ClearRequested, self.tick());
                     let write = send(
                         &mut self.socket,
                         self.end_at,
@@ -346,29 +427,43 @@ impl<S: Sink<Message> + Unpin> Session<S> {
                     let event = match write {
                         Ok(()) => {
                             self.summary.clear_writes += 1;
-                            self.summary.observe(Seen::ClearWritten, receipt_at);
+                            self.observe(Seen::ClearWritten, receipt_at);
                             self.clear_deadline = Some(
                                 self.origin
                                     + Duration::from_micros(receipt_at.0 + CLEAR_DEADLINE_US),
                             );
                             Event::ClearWritten
                         }
-                        Err(()) => Event::ClearWriteFailed,
+                        Err(reason) => {
+                            if let Some(recorder) = &mut self.recorder {
+                                recorder.write_unknown(
+                                    receipt_at.0,
+                                    Record::ClearWriteUnknown,
+                                    reason,
+                                );
+                            }
+                            Event::ClearWriteFailed
+                        }
                     };
                     outputs.extend(self.transition(receipt_at, event)?);
                 }
                 Effect::PlayedA(_) => {
                     self.summary.a1_seen_before_interrupt = true;
-                    self.summary.observe(Seen::A1Played, at);
+                    self.observe(Seen::A1Played, at);
                 }
                 Effect::StartB => {
                     self.summary.observe(Seen::StartB, at);
+                    self.record(Record::StartB, self.tick());
                     self.phase = Phase::SendingB;
                 }
                 Effect::ClearTimeout => {
                     self.clear_deadline = None;
                     self.summary.timeouts += 1;
-                    self.summary.observe(Seen::ClearTimeout, at);
+                    self.observe(Seen::ClearTimeout, at);
+                    let observed = self.tick().0;
+                    if let Some(recorder) = &mut self.recorder {
+                        recorder.timeout(observed, at.0);
+                    }
                 }
                 Effect::End(reason) => {
                     self.clear_deadline = None;
@@ -396,7 +491,7 @@ impl<S: Sink<Message> + Unpin> Session<S> {
             _ => return Err(Outcome::CoreError),
         };
         if sent < frame_count {
-            send(
+            let write = send(
                 &mut self.socket,
                 self.end_at,
                 &Command::PlayAudio {
@@ -408,13 +503,21 @@ impl<S: Sink<Message> + Unpin> Session<S> {
                     },
                 },
             )
-            .await
-            .map_err(|()| Outcome::AudioWriteFailed)?;
+            .await;
+            if let Err(reason) = write {
+                let at = self.tick().0;
+                if matches!(self.phase, Phase::SendingB)
+                    && let Some(recorder) = &mut self.recorder
+                {
+                    recorder.write_unknown(at, Record::BWriteUnknown, reason);
+                }
+                return Err(Outcome::AudioWriteFailed);
+            }
             if matches!(self.phase, Phase::SendingA) {
                 self.summary.a_frames += 1;
             } else {
                 if sent == 0 {
-                    self.summary.observe(Seen::FirstBWritten, self.tick());
+                    self.observe(Seen::FirstBWritten, self.tick());
                     self.summary.b_starts += 1;
                 }
                 self.summary.b_frames += 1;
@@ -431,13 +534,13 @@ impl<S: Sink<Message> + Unpin> Session<S> {
             },
         )
         .await
-        .map_err(|()| Outcome::MarkerWriteFailed)?;
+        .map_err(|_| Outcome::MarkerWriteFailed)?;
         let now = Instant::now();
         if matches!(self.phase, Phase::SendingA) {
-            self.summary.observe(Seen::A1Written, self.tick_at(now));
+            self.observe(Seen::A1Written, self.tick_at(now));
             self.phase = Phase::PlayingA(now + INTERRUPT_DELAY);
         } else {
-            self.summary.observe(Seen::B1Written, self.tick_at(now));
+            self.observe(Seen::B1Written, self.tick_at(now));
             self.phase = Phase::AwaitBMarker(now + MARKER_LIMIT);
         }
         Ok(())
@@ -449,16 +552,16 @@ async fn send<S: Sink<Message> + Unpin>(
     socket: &mut S,
     end_at: Instant,
     command: &Command<'_>,
-) -> Result<(), ()> {
-    let text = serde_json::to_string(command).map_err(|_| ())?;
+) -> Result<(), WriteFailure> {
+    let text = serde_json::to_string(command).map_err(|_| WriteFailure::SendOrFlushFailed)?;
     let deadline = end_at.min(Instant::now() + WRITE_LIMIT);
     if Instant::now() >= deadline {
-        return Err(());
+        return Err(WriteFailure::WriteDeadline);
     }
     timeout_at(deadline, socket.send(Message::Text(text.into())))
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
+        .map_err(|_| WriteFailure::WriteDeadline)?
+        .map_err(|_| WriteFailure::SendOrFlushFailed)
 }
 
 #[cfg(test)]
@@ -521,12 +624,37 @@ mod tests {
         }
     }
 
+    fn begin_fault_capture(session: &mut Session<TestSink>) {
+        let mut recorder = Recorder::new(Source::Loopback, NonZeroU64::MIN, 16);
+        recorder.observe(0, Record::SessionStarted);
+        recorder.observe(0, Record::A1Written);
+        session.recorder = Some(recorder);
+    }
+
+    fn verify_uncertain_write(
+        mut session: Session<TestSink>,
+        outcome: Outcome,
+        expected: Record,
+        absent: Record,
+    ) {
+        let end = session.tick().0;
+        let trace = session.recorder.take().unwrap().finish(end, outcome.into());
+        assert!(trace.rows().iter().any(|row| row.event == expected));
+        assert!(!trace.rows().iter().any(|row| row.event == absent));
+        let mut bytes = Vec::new();
+        trace.write(&mut bytes).unwrap();
+        let audit = vt_audit::check(bytes.as_slice());
+        assert_eq!(audit.verdict, vt_audit::Verdict::Inconclusive);
+        assert_eq!(audit.code, "uncertain_write");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn failed_clear_flush_feeds_failure_without_receipt_or_retry() {
         let mut session = interruption(TestSink {
             fail_flush: true,
             ..TestSink::default()
         });
+        begin_fault_capture(&mut session);
         assert_eq!(session.on_timer().await, Err(Outcome::ClearWriteFailed));
         assert_eq!(session.socket.attempts, 1);
         assert_eq!(session.summary.clear_writes, 0);
@@ -535,11 +663,18 @@ mod tests {
         assert!(session.clear_deadline.is_none());
         session.on_input(confirmation()).await.unwrap();
         assert_eq!(session.socket.attempts, 1);
+        verify_uncertain_write(
+            session,
+            Outcome::ClearWriteFailed,
+            Record::ClearWriteUnknown,
+            Record::ClearWritten,
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn first_b_flush_failure_does_not_credit_a_b_start() {
         let mut session = interruption(TestSink::default());
+        begin_fault_capture(&mut session);
         session.on_timer().await.unwrap();
         session.on_input(confirmation()).await.unwrap();
         tokio::time::advance(READY_DELAY).await;
@@ -557,6 +692,12 @@ mod tests {
         assert!(report["order"].get("first_b_written").is_none());
         assert_eq!(session.summary.b_frames, 0);
         assert_eq!(session.summary.b_starts, 0);
+        verify_uncertain_write(
+            session,
+            Outcome::AudioWriteFailed,
+            Record::BWriteUnknown,
+            Record::FirstBWritten,
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -32,7 +32,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 timeout --kill-after=2s 15s "$repo/target/debug/vt" serve --local --bind 127.0.0.1:0 \
-    --once --summary "$run/app.json" > "$run/app.stdout" 2> "$run/app.stderr" &
+    --once --summary "$run/app.json" --trace "$run/session.jsonl" > "$run/app.stdout" 2> "$run/app.stderr" &
 server_pid=$!
 ready=false
 for ((i=0; i<60; i++)); do
@@ -62,3 +62,17 @@ server_pid=
 printf 'CLI exit=%d, vt exit=%d\n' "$cli_status" "$server_status"
 python3 scripts/check_day2.py "$run/cli.json" "$run/app.json"
 [[ $cli_status == 0 && $server_status == 0 ]]
+
+"$repo/target/debug/vt" audit "$run/session.jsonl" --json > "$run/audit.json"
+python3 - "$run/audit.json" <<'PY_AUDIT'
+import json
+import sys
+from pathlib import Path
+
+audit = json.loads(Path(sys.argv[1]).read_text())
+if (audit["verdict"], audit["code"], audit["source"], audit["session_outcome"]) != (
+    "PASS", "normal_release", "loopback", "completed"
+):
+    raise SystemExit("Official exchange did not produce a verified normal loopback trace")
+print("Trace audit", audit["verdict"], audit["code"], "| session", audit["session_outcome"])
+PY_AUDIT
