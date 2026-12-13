@@ -1,0 +1,7 @@
+/target/
+/reports/
+*.csv
+.env
+.env.*
+/captures/
+/private-captures/
