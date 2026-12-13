@@ -1,0 +1,8 @@
+version = 1
+clock = "virtual_us"
+clear_deadline_us = 120000
+interrupt_at_us = 200000
+ready_after_interrupt_us = 20000
+clear_ack_after_write_us = 80000
+pending_a_marker = "cancel_on_clear"
+stop_at_us = 1500000
