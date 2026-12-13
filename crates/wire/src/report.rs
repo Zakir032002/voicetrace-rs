@@ -26,6 +26,29 @@ pub enum Outcome {
     CoreError,
 }
 
+impl From<Outcome> for vt_trace::Outcome {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Completed => Self::Completed,
+            Outcome::Disconnected => Self::Disconnected,
+            Outcome::InvalidInput => Self::InvalidInput,
+            Outcome::SocketReadFailed => Self::SocketReadFailed,
+            Outcome::StartTimeout => Self::StartTimeout,
+            Outcome::SessionTimeout => Self::SessionTimeout,
+            Outcome::FrameLimit => Self::FrameLimit,
+            Outcome::ClearWriteFailed => Self::ClearWriteFailed,
+            Outcome::ClearTimeout => Self::ClearTimeout,
+            Outcome::AudioWriteFailed => Self::AudioWriteFailed,
+            Outcome::MarkerWriteFailed => Self::MarkerWriteFailed,
+            Outcome::MarkerTimeout => Self::MarkerTimeout,
+            Outcome::StopWriteFailed => Self::StopWriteFailed,
+            Outcome::ShutdownTimeout => Self::ShutdownTimeout,
+            Outcome::CloseHandshakeFailed => Self::CloseHandshakeFailed,
+            Outcome::CoreError => Self::CoreError,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Observation {

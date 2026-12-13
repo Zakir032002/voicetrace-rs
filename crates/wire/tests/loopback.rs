@@ -2,6 +2,7 @@ use std::{
     future::Future,
     io,
     net::SocketAddr,
+    num::NonZeroU64,
     time::{Duration, Instant as WallInstant},
 };
 
@@ -20,7 +21,8 @@ use tokio_tungstenite::{
         protocol::{CloseFrame, frame::coding::CloseCode},
     },
 };
-use vt_wire::{Summary, serve};
+use vt_trace::{Event as Record, Outcome as TraceOutcome, Recorder, Source, Trace};
+use vt_wire::{Capture, serve, serve_once_captured};
 
 const ID: &str = "fake-private-stream";
 const PAYLOAD: &str = "YWJjZGVmZw==";
@@ -29,16 +31,35 @@ type Peer = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Service {
     addr: SocketAddr,
-    task: JoinHandle<io::Result<Option<Summary>>>,
+    task: JoinHandle<io::Result<Option<Capture>>>,
 }
 
 impl Service {
     async fn start(once: bool) -> Self {
+        Self::launch(once, false).await
+    }
+
+    async fn captured() -> Self {
+        Self::launch(true, true).await
+    }
+
+    async fn launch(once: bool, capture: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         Self {
             addr,
-            task: tokio::spawn(serve(listener, once)),
+            task: tokio::spawn(async move {
+                if capture {
+                    serve_once_captured(listener).await.map(Some)
+                } else {
+                    serve(listener, once).await.map(|result| {
+                        result.map(|summary| Capture {
+                            summary,
+                            trace: None,
+                        })
+                    })
+                }
+            }),
         }
     }
 
@@ -49,8 +70,16 @@ impl Service {
             .0
     }
 
-    async fn summary(mut self) -> Value {
-        serde_json::to_value((&mut self.task).await.unwrap().unwrap().unwrap()).unwrap()
+    async fn summary(self) -> Value {
+        self.evidence().await.0
+    }
+
+    async fn evidence(mut self) -> (Value, Option<Trace>) {
+        let evidence = (&mut self.task).await.unwrap().unwrap().unwrap();
+        (
+            serde_json::to_value(evidence.summary).unwrap(),
+            evidence.trace,
+        )
     }
 }
 
@@ -197,6 +226,75 @@ fn check_complete(summary: &Value) {
     }
 }
 
+fn verify_trace(trace: Trace, summary: &Value, expected: &str) -> Trace {
+    let mut bytes = Vec::new();
+    trace.write(&mut bytes).unwrap();
+    let audit = vt_audit::check(bytes.as_slice());
+    assert_eq!(
+        (audit.verdict, audit.code),
+        (vt_audit::Verdict::Pass, expected)
+    );
+    assert_eq!(audit.source, Some(Source::Loopback));
+    assert_eq!(
+        serde_json::to_value(audit.session_outcome).unwrap(),
+        summary["outcome"]
+    );
+    let parsed = vt_trace::read(bytes.as_slice()).unwrap();
+    for (event, key) in [
+        (Record::ClearWritten, "clear_written"),
+        (Record::FirstBWritten, "first_b_written"),
+    ] {
+        let row = parsed.rows().iter().find(|row| row.event == event);
+        assert_eq!(row.map(|row| row.us), summary["observed_us"][key].as_u64());
+    }
+    parsed
+}
+
+fn verify_synthetic_early_mutation(trace: &Trace) {
+    // Reorder a copy, labelled synthetic, and rehash through the recorder.
+    let mut modified = Recorder::new(Source::Synthetic, NonZeroU64::MIN, 256);
+    let ready = trace
+        .rows()
+        .iter()
+        .find(|row| row.event == Record::ReadyB)
+        .unwrap()
+        .us;
+    let ack = trace
+        .rows()
+        .iter()
+        .find(|row| row.event == Record::ClearAckRx)
+        .unwrap()
+        .us;
+    let mut end = 0;
+    for row in trace.rows() {
+        match row.event {
+            Record::ClearAckRx => {}
+            Record::StartB => modified.observe(ready, Record::StartB),
+            Record::FirstBWritten => {
+                modified.observe(ready, Record::FirstBWritten);
+                modified.observe(ack, Record::ClearAckRx);
+            }
+            Record::SessionEnd => end = row.us,
+            event => modified.observe(row.us, event),
+        }
+    }
+    let mut bytes = Vec::new();
+    modified
+        .finish(end, TraceOutcome::Completed)
+        .write(&mut bytes)
+        .unwrap();
+    let audit = vt_audit::check(bytes.as_slice());
+    assert_eq!(
+        (audit.verdict, audit.code, audit.source),
+        (
+            vt_audit::Verdict::Fail,
+            "early_write",
+            Some(Source::Synthetic)
+        )
+    );
+    assert_eq!(audit.early_by_us, Some(60_000));
+}
+
 #[tokio::test(start_paused = true)]
 async fn fast_ack_queues_exact_audio_and_completes_after_clean_close() {
     bounded(async {
@@ -222,7 +320,7 @@ async fn fast_ack_queues_exact_audio_and_completes_after_clean_close() {
 #[tokio::test(start_paused = true)]
 async fn delayed_ack_has_no_b_after_readiness_until_valid_confirmation() {
     bounded(async {
-        let service = Service::start(true).await;
+        let service = Service::captured().await;
         let mut peer = service.peer().await;
         queued_a(&mut peer).await;
         clear(&mut peer).await;
@@ -231,7 +329,8 @@ async fn delayed_ack_has_no_b_after_readiness_until_valid_confirmation() {
         send(&mut peer, ack(ID)).await;
         audio_and_marker(&mut peer, 20, 0x7e, "b1").await;
         finish(&mut peer).await;
-        let summary = service.summary().await;
+        let (summary, trace) = service.evidence().await;
+        verify_trace(trace.unwrap(), &summary, "normal_release");
         check_complete(&summary);
         assert!(index(&summary, "ready_b") < index(&summary, "clear_ack"));
         assert_eq!(summary["observed_us"]["clear_ack"], 280_000);
@@ -240,16 +339,44 @@ async fn delayed_ack_has_no_b_after_readiness_until_valid_confirmation() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn delayed_ack_keeps_b_off_socket_for_sixty_ms_after_observed_readiness() {
+    bounded(async {
+        let service = Service::captured().await;
+        let mut peer = service.peer().await;
+        queued_a(&mut peer).await;
+        clear(&mut peer).await;
+        advance(Duration::from_millis(20)).await;
+        no_application_data(&mut peer).await;
+        advance(Duration::from_millis(60)).await;
+        no_application_data(&mut peer).await;
+        send(&mut peer, ack(ID)).await;
+        audio_and_marker(&mut peer, 20, 0x7e, "b1").await;
+        finish(&mut peer).await;
+        let (summary, trace) = service.evidence().await;
+        let trace = verify_trace(trace.unwrap(), &summary, "normal_release");
+        check_complete(&summary);
+        assert!(index(&summary, "ready_b") < index(&summary, "clear_ack"));
+        let ready = summary["observed_us"]["ready_b"].as_u64().unwrap();
+        let ack = summary["observed_us"]["clear_ack"].as_u64().unwrap();
+        assert_eq!((ready, ack, ack - ready), (220_000, 280_000, 60_000));
+        assert!(index(&summary, "clear_ack") < index(&summary, "first_b_written"));
+        verify_synthetic_early_mutation(&trace);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn silent_peer_hits_one_engine_timeout_with_no_b() {
     bounded(async {
-        let service = Service::start(true).await;
+        let service = Service::captured().await;
         let mut peer = service.peer().await;
         queued_a(&mut peer).await;
         clear(&mut peer).await;
         // The peer remains connected and sends nothing after clear.
         advance(Duration::from_millis(120)).await;
         assert!(peer.next().await.unwrap().unwrap().is_close());
-        let summary = service.summary().await;
+        let (summary, trace) = service.evidence().await;
+        verify_trace(trace.unwrap(), &summary, "safe_hold");
         assert_eq!(summary["outcome"], "clear_timeout");
         assert_eq!(summary["engine_end"], "clear_timeout");
         assert_eq!(summary["timeouts"], 1);
@@ -264,7 +391,7 @@ async fn silent_peer_hits_one_engine_timeout_with_no_b() {
 #[tokio::test(start_paused = true)]
 async fn stale_and_duplicate_frames_cannot_release_or_complete_b() {
     bounded(async {
-        let service = Service::start(true).await;
+        let service = Service::captured().await;
         let mut peer = service.peer().await;
         queued_a(&mut peer).await;
         send(&mut peer, ack(ID)).await; // unsolicited: no clear written yet
@@ -289,8 +416,35 @@ async fn stale_and_duplicate_frames_cannot_release_or_complete_b() {
         send(&mut peer, marker("b1")).await;
         assert_eq!(command(&mut peer).await["event"], "stop");
         close(&mut peer).await; // a second stop would appear before the close
-        let summary = service.summary().await;
+        let (summary, trace) = service.evidence().await;
+        let trace = verify_trace(trace.unwrap(), &summary, "normal_release");
         check_complete(&summary);
+        assert_eq!(
+            trace
+                .rows()
+                .iter()
+                .filter(|row| row.event == Record::ClearAckRx)
+                .count(),
+            3
+        );
+        for kind in [
+            Record::OtherStreamAckRx,
+            Record::StaleA1,
+            Record::IgnoredMarker,
+        ] {
+            assert!(trace.rows().iter().any(|row| row.event == kind));
+        }
+        let first_ack = trace
+            .rows()
+            .iter()
+            .find(|row| row.event == Record::ClearAckRx)
+            .unwrap();
+        let clear = trace
+            .rows()
+            .iter()
+            .find(|row| row.event == Record::ClearWritten)
+            .unwrap();
+        assert!(first_ack.seq < clear.seq);
         assert_eq!(summary["a1_seen_before_interrupt"], false);
     })
     .await;

@@ -9,8 +9,13 @@ publish = false
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt"] }
 vt-wire = { path = "../wire" }
+vt-trace = { path = "../trace" }
+vt-audit = { path = "../audit" }
+tempfile = "3"
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio = { version = "1", features = ["time"] }
 tokio-tungstenite = "0.29"
+base64 = "0.22"
+sha2 = "0.10"

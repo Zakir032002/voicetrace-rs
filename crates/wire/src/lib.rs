@@ -33,11 +33,18 @@ pub use report::{Outcome, Summary};
 const MAX_HTTP_CONNECTIONS: usize = 16;
 const UPGRADE_LIMIT: Duration = Duration::from_secs(2);
 
+/// The summary and optional ledger from the same upgraded connection.
+pub struct Capture {
+    pub summary: Summary,
+    pub trace: Option<vt_trace::Trace>,
+}
+
 struct Service {
     once: bool,
+    capture: bool,
     occupied: AtomicBool,
     generation: AtomicU64,
-    report: Mutex<Option<oneshot::Sender<Summary>>>,
+    report: Mutex<Option<oneshot::Sender<Capture>>>,
 }
 
 struct Reservation(Arc<Service>);
@@ -63,7 +70,7 @@ async fn media(State(service): State<Arc<Service>>, ws: WebSocketUpgrade) -> Res
         .on_upgrade(move |socket| async move {
             let service = &reservation.0;
             let generation = service.generation.fetch_add(1, Ordering::Relaxed) + 1;
-            let summary = session::run(socket, generation).await;
+            let summary = session::run(socket, generation, service.capture).await;
             if let Some(tx) = service.report.lock().expect("report lock").take() {
                 let _ = tx.send(summary);
             }
@@ -73,6 +80,23 @@ async fn media(State(service): State<Arc<Service>>, ws: WebSocketUpgrade) -> Res
 
 /// Serve IPv4 loopback only. In once mode return the first upgraded session's report.
 pub async fn serve(listener: TcpListener, once: bool) -> io::Result<Option<Summary>> {
+    Ok(serve_inner(listener, once, false)
+        .await?
+        .map(|capture| capture.summary))
+}
+
+/// Serve one upgraded connection and retain its bounded redacted trace.
+pub async fn serve_once_captured(listener: TcpListener) -> io::Result<Capture> {
+    serve_inner(listener, true, true)
+        .await?
+        .ok_or_else(|| io::Error::other("no session evidence"))
+}
+
+async fn serve_inner(
+    listener: TcpListener,
+    once: bool,
+    capture: bool,
+) -> io::Result<Option<Capture>> {
     if !matches!(listener.local_addr()?, std::net::SocketAddr::V4(addr) if addr.ip().is_loopback())
     {
         return Err(io::Error::new(
@@ -83,6 +107,7 @@ pub async fn serve(listener: TcpListener, once: bool) -> io::Result<Option<Summa
     let (report_tx, mut report_rx) = oneshot::channel();
     let service = Arc::new(Service {
         once,
+        capture,
         occupied: AtomicBool::new(false),
         generation: AtomicU64::new(0),
         report: Mutex::new(once.then_some(report_tx)),
