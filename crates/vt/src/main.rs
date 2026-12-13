@@ -12,6 +12,8 @@ use tokio::net::TcpListener;
 use vt_wire::{Outcome, serve, serve_once_captured};
 
 mod replay;
+mod report;
+mod shrink;
 
 const SERVE_USAGE: &str =
     "usage: vt serve --local [--bind 127.0.0.1:8080] [--once [--summary PATH] [--trace PATH]]";
@@ -206,8 +208,13 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (result, failure) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("audit") => (run_audit(args), ExitCode::from(2)),
-        Some("replay") => {
-            return match replay::run(args) {
+        Some(command @ ("replay" | "shrink" | "demo")) => {
+            let run = match command {
+                "replay" => replay::run,
+                "shrink" => shrink::shrink,
+                _ => shrink::demo,
+            };
+            return match run(args) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("vt: {error}");
@@ -226,7 +233,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE,
         ),
         _ => {
-            eprintln!("{SERVE_USAGE}\n{AUDIT_USAGE}\n{}", replay::USAGE);
+            eprintln!(
+                "{SERVE_USAGE}\n{AUDIT_USAGE}\n{}\n{}\n{}",
+                replay::USAGE,
+                shrink::SHRINK_USAGE,
+                shrink::DEMO_USAGE
+            );
             return ExitCode::FAILURE;
         }
     };

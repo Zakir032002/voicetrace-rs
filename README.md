@@ -4,6 +4,18 @@ A voice agent is playing reply A when the caller interrupts. The agent requests
 a playback clear and prepares reply B. VoiceTrace exercises what happens when
 B becomes ready before confirmation that the clear completed.
 
+## Day 5 reduce and report
+
+```bash
+cargo run --locked -p vt -- demo --out target/day5/demo
+cargo run --locked -p vt -- shrink fixtures/noisy.toml --out target/day5/reduced.toml --seed 42 --budget 250
+```
+
+Use fresh output paths. The demo exports the original and reduced scenarios,
+both paired replays, `finding.json`, and a self-contained `report.html`.
+The noisy example reduces from three optional inputs to zero. Replay either
+exported TOML directly with `vt replay`. [Day 5 results](docs/day-5-results.md)
+
 ## Day 4 deterministic replay
 
 ```bash

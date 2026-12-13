@@ -31,7 +31,7 @@ impl Verdict {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct Report {
     pub verdict: Verdict,
     pub code: &'static str,
