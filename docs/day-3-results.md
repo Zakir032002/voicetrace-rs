@@ -52,6 +52,7 @@ install its pinned version.
 The test with 20 ms and 60 ms advances ran before instrumentation, along
 with the silent and exact-deadline regressions. The original delayed test
 also ran with capture after instrumentation.
+All 11 loopback tests passed in five additional runs.
 
 ## Independent synthetic cases
 
@@ -117,7 +118,10 @@ Trace audit PASS normal_release | session completed
 
 CI keeps both original jobs. The main job adds the independent audit
 matrix and demo. The official smoke job keeps the Day 2 checker and also
-audits the trace of its single Vobiz CLI exchange. [Hosted Day 3 branch runs](https://github.com/Zakir032002/voicetrace-rs/actions/workflows/ci.yml?query=branch%3Acodex%2Fday-3-trace-audit)
+audits the trace of its single Vobiz CLI exchange. Both jobs passed on the
+push and pull request runs for implementation commit `fa8e925`. GitHub
+reported a runtime deprecation annotation for existing action versions.
+[Push CI](https://github.com/Zakir032002/voicetrace-rs/actions/runs/49148239660) · [Pull request CI](https://github.com/Zakir032002/voicetrace-rs/actions/runs/49148290552)
 
 All measurements concern synthetic fixtures or a local WebSocket. No
 live call was made. Timing metadata remains visible, file digests do not

@@ -13,7 +13,7 @@ bash scripts/demo_day3.sh
 ```
 
 The demo generates independent synthetic fixtures under `target/day3` and
-runs the Rust auditor. A local run produced:
+runs the Rust auditor.
 
 ```text
 PASS normal_release | Synthetic | session Completed
