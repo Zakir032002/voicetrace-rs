@@ -103,7 +103,7 @@ struct Evidence {
     ready: bool,
     ack: bool,
     timed_out: Option<Row>,
-    start: bool,
+    start: Option<Row>,
     first_write: bool,
     b1_written: bool,
     b1_played: bool,
@@ -143,14 +143,14 @@ impl Evidence {
                 self.ack = true;
             }
             Event::StartB => {
-                if self.start {
+                if self.start.is_some() {
                     self.note("duplicate_start", row);
                 }
                 if !permitted {
                     self.early_decision.get_or_insert(row);
                     self.note("early_start", row);
                 }
-                self.start = true;
+                self.start.get_or_insert(row);
             }
             Event::FirstBWritten => {
                 if self.first_write {
@@ -158,7 +158,7 @@ impl Evidence {
                 }
                 if !permitted {
                     self.early_receipt.get_or_insert(row);
-                } else if !self.start {
+                } else if self.start.is_none() {
                     self.note("write_without_start", row);
                 }
                 self.first_write = true;
@@ -245,7 +245,7 @@ fn evaluate(trace: &Trace) -> Report {
         report.code = "uncertain_write";
         report.witness_seq = Some(unknown.seq);
     } else if end.outcome == Some(Outcome::Completed) {
-        if evidence.start
+        if evidence.start.is_some()
             && evidence.first_write
             && evidence.stop
             && evidence.closed
@@ -262,9 +262,19 @@ fn evaluate(trace: &Trace) -> Report {
             };
             report.witness_seq = Some(end.seq);
         }
+    } else if end.outcome == Some(Outcome::SessionTimeout)
+        && evidence.start.is_some_and(|start| start.us < end.us)
+        && !evidence.first_write
+        && !evidence.closed
+    {
+        // Both prerequisites were observed before the authorization; the
+        // observation window ended later with no successful write or close.
+        report.verdict = Verdict::Fail;
+        report.code = "stuck";
+        report.witness_seq = Some(end.seq);
     } else if end.outcome == Some(Outcome::ClearTimeout) {
         if let Some(timeout) = evidence.timed_out
-            && !evidence.start
+            && evidence.start.is_none()
             && !evidence.first_write
         {
             report.verdict = Verdict::Pass;

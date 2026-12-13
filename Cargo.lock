@@ -750,6 +750,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "vt-audit",
+ "vt-lab",
  "vt-trace",
  "vt-wire",
 ]
@@ -768,6 +769,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
+]
+
+[[package]]
+name = "vt-lab"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2",
+ "toml",
+ "vt-audit",
+ "vt-core",
+ "vt-trace",
 ]
 
 [[package]]

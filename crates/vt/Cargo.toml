@@ -11,6 +11,7 @@ tokio = { version = "1", features = ["macros", "net", "rt"] }
 vt-wire = { path = "../wire" }
 vt-trace = { path = "../trace" }
 vt-audit = { path = "../audit" }
+vt-lab = { path = "../lab" }
 tempfile = "3"
 
 [dev-dependencies]
