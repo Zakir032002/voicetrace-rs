@@ -124,19 +124,19 @@ struct Output {
     exit: i32,
     report: Value,
     rows: Vec<Value>,
+    audio: Option<Value>,
 }
 
 async fn run(case: Case) -> Output {
-    capture("python-example-v1", "--ack-delay-ms", "250", |listener| {
-        application(listener, case)
-    })
+    capture(
+        &["--fixture", "python-example-v1", "--ack-delay-ms", "250"],
+        |listener| application(listener, case),
+    )
     .await
 }
 
 async fn capture<F: Future<Output = String>>(
-    fixture: &'static str,
-    delay_flag: &'static str,
-    delays: &'static str,
+    flags: &'static [&'static str],
     app: impl FnOnce(TcpListener) -> F,
 ) -> Output {
     timeout(Duration::from_secs(10), async {
@@ -148,17 +148,9 @@ async fn capture<F: Future<Output = String>>(
         let child_target = target.clone();
         let child = tokio::task::spawn_blocking(move || {
             Command::new(env!("CARGO_BIN_EXE_vt"))
-                .args([
-                    "test",
-                    &child_target,
-                    "--profile",
-                    "vobiz-barge-in",
-                    "--fixture",
-                    fixture,
-                    delay_flag,
-                    delays,
-                    "--out",
-                ])
+                .args(["test", &child_target, "--profile", "vobiz-barge-in"])
+                .args(flags)
+                .arg("--out")
                 .arg(child_path)
                 .output()
                 .unwrap()
@@ -167,11 +159,14 @@ async fn capture<F: Future<Output = String>>(
         let result = child.await.unwrap();
         let report = read(out.join("report.json"));
         let log = fs::read_to_string(out.join("peer.jsonl")).unwrap();
+        let audio_path = out.join("audio.json");
+        let audio = audio_path.is_file().then(|| read(audio_path));
         for artifact in [
             report.to_string(),
             log.clone(),
             String::from_utf8(result.stdout).unwrap(),
             String::from_utf8(result.stderr).unwrap(),
+            audio.as_ref().map_or_else(String::new, Value::to_string),
         ] {
             assert!(!artifact.contains(&stream));
             assert!(!artifact.contains(PRIVATE_MARKER));
@@ -183,6 +178,7 @@ async fn capture<F: Future<Output = String>>(
         Output {
             exit: result.status.code().unwrap(),
             report,
+            audio,
             rows: log
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
@@ -426,15 +422,13 @@ async fn two_clear_loopback_matrix() {
         (TwoCase::RetiredB, 1, "retired_turn_audio"),
     ] {
         tests.spawn(async move {
-            let delays = if case.omits_ack() {
-                "250,none"
+            let flags: &[_] = if case.omits_ack() {
+                &["--fixture", "two-clear-v1", "--ack-delays-ms", "250,none"]
             } else {
-                "250,250"
+                &["--fixture", "two-clear-v1", "--ack-delays-ms", "250,250"]
             };
-            let output = capture("two-clear-v1", "--ack-delays-ms", delays, |socket| {
-                two_turn_application(socket, case)
-            })
-            .await;
+            let output = capture(flags, |socket| two_turn_application(socket, case)).await;
+            assert!(output.audio.is_none());
 
             let report = &output.report;
             assert_eq!(output.exit, exit, "{case:?} {report}");
@@ -615,4 +609,119 @@ fn two_clear_requires_exactly_two_exclusive_delays() {
             .unwrap();
         assert!(!result.status.success() && !out.exists(), "{flags:?}");
     }
+}
+const INVALID_PAYLOAD: &str = "private-audio-payload!";
+const UNSUPPORTED_FORMAT: &str = "private-unsupported-format";
+const WAVE: &[u8] = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x02\0\0\0\xff\xff";
+
+async fn diagnostic_application(listener: TcpListener, malformed: bool) -> String {
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut socket = accept_async(stream).await.unwrap();
+    let start = message(&mut socket).await;
+    let stream = start["start"]["streamId"].as_str().unwrap();
+
+    let frame = |content_type: &str, payload: String| {
+        json!({
+            "event":"playAudio","streamId":stream,
+            "media":{"contentType":content_type,"sampleRate":8000,"payload":payload}
+        })
+    };
+    let example_zero = [0xfb; 160]; // Pinned example, measured by check_codec.py.
+    let audioop_zero = [vt_wire::encode_mulaw_audioop_312(0); 160];
+    assert_ne!(example_zero, audioop_zero);
+    let mut broken_wave = WAVE.to_vec();
+    broken_wave[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    for bytes in [
+        &[0xff; 159][..],
+        &example_zero,
+        &audioop_zero,
+        &[0xff; 480],
+        &[0xff; 481],
+        WAVE,
+        &WAVE[..12],
+        &WAVE[12..],
+        &broken_wave,
+    ] {
+        send(&mut socket, frame("audio/x-mulaw", STANDARD.encode(bytes))).await;
+    }
+    if malformed {
+        for (format, payload) in [
+            (UNSUPPORTED_FORMAT, STANDARD.encode(audioop_zero)),
+            ("audio/x-mulaw", INVALID_PAYLOAD.into()),
+            ("audio/x-mulaw", String::new()),
+            ("audio/x-mulaw", STANDARD.encode(vec![0xff; 8193])),
+        ] {
+            send(&mut socket, frame(format, payload)).await;
+        }
+    }
+    while let Some(message) = socket.next().await {
+        match message.unwrap() {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["event"], "media");
+            }
+            Message::Close(_) => {
+                socket.flush().await.unwrap();
+                break;
+            }
+            _ => panic!("unexpected peer frame"),
+        }
+    }
+    stream.to_owned()
+}
+
+#[tokio::test]
+async fn audio_diagnostics_classify_wire_frames_without_changing_verdicts() {
+    let (with, without, advisory) = tokio::join!(
+        capture(&["--audio-diagnostics"], |listener| diagnostic_application(
+            listener, true
+        )),
+        capture(&[], |listener| diagnostic_application(listener, true)),
+        capture(&["--audio-diagnostics"], |listener| diagnostic_application(
+            listener, false
+        ))
+    );
+    assert_eq!(with.exit, 1);
+    assert_eq!(with.exit, without.exit);
+    assert_eq!(with.report, without.report);
+    assert_eq!(with.report["code"], "invalid_audio");
+    assert!(without.audio.is_none());
+    assert_eq!(advisory.exit, 2); // Generic mode has no typed turn evidence.
+    assert_eq!(advisory.report["protocol"]["verdict"], "PASS");
+
+    let audio = with.audio.unwrap();
+    assert_eq!(
+        audio,
+        json!({
+            "play_audio_frames":13,
+            "unsupported_format":1,
+            "invalid_base64":1,
+            "empty_payload":1,
+            "oversized_payload":1,
+            "wave_container_candidates":1,
+            "raw_duration":{
+                "frames":8,
+                "shorter_than_20_ms":4,
+                "within_20_to_60_ms":3,
+                "longer_than_60_ms":1,
+                "min_us":1500,
+                "max_us":60125
+            }
+        })
+    );
+    let advisory_audio = advisory.audio.unwrap();
+    assert_eq!(advisory_audio["play_audio_frames"], 9);
+    assert_eq!(advisory_audio["raw_duration"], audio["raw_duration"]);
+    assert_eq!(advisory_audio["wave_container_candidates"], 1);
+    let exported = json!([audio, with.report, with.rows]).to_string();
+    for canary in [
+        UNSUPPORTED_FORMAT.to_owned(),
+        INVALID_PAYLOAD.to_owned(),
+        STANDARD.encode(WAVE),
+        STANDARD.encode([0xfb; 160]),
+        STANDARD.encode([0xff; 160]),
+    ] {
+        assert!(!exported.contains(&canary));
+    }
+    println!("Day 9 controlled wire diagnostics: {audio}");
 }

@@ -1,3 +1,7 @@
+mod mulaw;
+
+pub use mulaw::encode_mulaw_audioop_312;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use vt_core::Turn;
 

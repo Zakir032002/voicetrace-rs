@@ -29,6 +29,7 @@ use hyper_util::{
 };
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet, time::timeout};
 
+pub use audio::encode_mulaw_audioop_312;
 pub use report::{Outcome, Summary};
 
 const MAX_HTTP_CONNECTIONS: usize = 16;

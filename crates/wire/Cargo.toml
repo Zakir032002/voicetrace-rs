@@ -19,5 +19,6 @@ vt-core = { path = "../core" }
 vt-trace = { path = "../trace" }
 
 [dev-dependencies]
+sha2 = "0.10"
 tokio = { version = "1", features = ["test-util"] }
 vt-audit = { path = "../audit" }
