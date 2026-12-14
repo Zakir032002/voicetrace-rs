@@ -804,6 +804,7 @@ dependencies = [
  "hyper-util",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-tungstenite",
  "vt-audit",

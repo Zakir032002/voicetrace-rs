@@ -1,10 +1,12 @@
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 
-use vt_wire::peer::{MAX_ACK_DELAY_MS, Profile, Target, observe, observe_two};
+use vt_wire::peer::{
+    AudioDiagnostics, MAX_ACK_DELAY_MS, ObservationProfile, Profile, Target, observe_session,
+};
 
 use crate::replay::{create_output_dir, write_new};
 
-pub(super) const USAGE: &str = "usage: vt test ws://NUMERIC_LOOPBACK:PORT/PATH --profile vobiz-barge-in [[--fixture python-example-v1] [--ack-delay-ms MS|none] | --fixture two-clear-v1 --ack-delays-ms MS|none,MS|none] --out NEW_DIRECTORY";
+pub(super) const USAGE: &str = "usage: vt test ws://NUMERIC_LOOPBACK:PORT/PATH --profile vobiz-barge-in [[--fixture python-example-v1] [--ack-delay-ms MS|none] | --fixture two-clear-v1 --ack-delays-ms MS|none,MS|none] [--audio-diagnostics] --out NEW_DIRECTORY";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fixture {
@@ -43,6 +45,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, &'stat
     let mut fixture = None;
     let mut ack_delay = None;
     let mut ack_delays = None;
+    let mut audio_diagnostics = false;
     let mut out = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -69,6 +72,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, &'stat
                 let value = args.next().ok_or(USAGE)?;
                 ack_delays = Some(parse_delays(value.to_str().ok_or(USAGE)?)?);
             }
+            Some("--audio-diagnostics") if !audio_diagnostics => audio_diagnostics = true,
             Some("--out") if out.is_none() => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             _ => return Err(USAGE),
         }
@@ -82,26 +86,26 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, &'stat
         .enable_all()
         .build()
         .map_err(|_| "runtime unavailable")?;
-    let (evidence, json, verdict, code) = if let Some(delays) = ack_delays {
-        let evidence = runtime.block_on(observe_two(target, delays));
+    let mode = if let Some(delays) = ack_delays {
+        ObservationProfile::Two(delays)
+    } else {
+        ObservationProfile::Single(Profile {
+            fixture: fixture == Some(Fixture::PythonExample),
+            ack_delay: ack_delay.unwrap_or(Some(Duration::ZERO)),
+        })
+    };
+    let mut audio = audio_diagnostics.then(AudioDiagnostics::default);
+    let evidence = runtime.block_on(observe_session(target, mode, audio.as_mut()));
+    let (json, verdict, code) = if let Some(delays) = ack_delays {
         let report = vt_audit::peer::evaluate_two(&evidence, delays.map(|delay| delay.is_none()));
         (
-            evidence,
             serde_json::to_vec_pretty(&report),
             report.verdict,
             report.code,
         )
     } else {
-        let evidence = runtime.block_on(observe(
-            target,
-            Profile {
-                fixture: fixture == Some(Fixture::PythonExample),
-                ack_delay: ack_delay.unwrap_or(Some(Duration::ZERO)),
-            },
-        ));
         let report = vt_audit::peer::evaluate(&evidence);
         (
-            evidence,
             serde_json::to_vec_pretty(&report),
             report.verdict,
             report.code,
@@ -117,6 +121,12 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, &'stat
     json.push(b'\n');
     write_new(&out.join("peer.jsonl"), &log)?;
     write_new(&out.join("report.json"), &json)?;
+    if let Some(audio) = audio {
+        let mut json =
+            serde_json::to_vec_pretty(&audio).map_err(|_| "could not encode audio diagnostics")?;
+        json.push(b'\n');
+        write_new(&out.join("audio.json"), &json)?;
+    }
 
     println!("{} {} | external loopback", verdict.label(), code);
     Ok(verdict.exit_code())

@@ -1,6 +1,9 @@
 //! A local WebSocket client which acts as the stream peer of an external app.
 
+mod diagnostics;
 mod playout;
+
+pub use diagnostics::AudioDiagnostics;
 
 use std::{
     future::{Future, poll_fn},
@@ -31,6 +34,7 @@ use crate::{
     audio::{CONTENT_TYPE, SAMPLE_RATE},
     protocol::MAX_FRAME_BYTES,
 };
+use diagnostics::Media;
 use playout::Playout;
 
 const STREAM: &str = "voicetrace-local-s1";
@@ -91,12 +95,12 @@ pub struct Profile {
 }
 
 #[derive(Clone, Copy)]
-enum Mode {
+pub enum ObservationProfile {
     Single(Profile),
     Two([Option<Duration>; 2]),
 }
 
-impl Mode {
+impl ObservationProfile {
     fn fixture(self) -> bool {
         match self {
             Self::Single(profile) => profile.fixture,
@@ -113,14 +117,19 @@ impl Mode {
 }
 
 pub async fn observe(target: Target, profile: Profile) -> Evidence {
-    observe_session(target, Mode::Single(profile)).await
+    observe_session(target, ObservationProfile::Single(profile), None).await
 }
 
 pub async fn observe_two(target: Target, delays: [Option<Duration>; 2]) -> Evidence {
-    observe_session(target, Mode::Two(delays)).await
+    observe_session(target, ObservationProfile::Two(delays), None).await
 }
 
-async fn observe_session(target: Target, mode: Mode) -> Evidence {
+/// Observe a local application with an optional metadata-only audio summary.
+pub async fn observe_session(
+    target: Target,
+    mode: ObservationProfile,
+    audio: Option<&mut AudioDiagnostics>,
+) -> Evidence {
     let mut evidence = Evidence::new(mode.fixture());
     if mode
         .delays()
@@ -153,6 +162,7 @@ async fn observe_session(target: Target, mode: Mode) -> Evidence {
 
     let (writer, mut reader) = socket.split();
     let mut state = Session::new(mode, evidence, Instant::now());
+    state.audio = audio;
     let end = converse(writer, &mut reader, &mut state).await;
     state.evidence.end = end;
     state.evidence
@@ -198,7 +208,7 @@ impl Sending {
         }
     }
 
-    fn poll(&mut self, cx: &mut Context<'_>, state: &mut Session) -> Poll<(Writer, bool)> {
+    fn poll(&mut self, cx: &mut Context<'_>, state: &mut Session<'_>) -> Poll<(Writer, bool)> {
         if !self.started {
             self.started = true;
             if matches!(self.role, Role::Ack(_)) {
@@ -209,7 +219,7 @@ impl Sending {
     }
 }
 
-async fn converse(writer: Writer, reader: &mut Reader, state: &mut Session) -> End {
+async fn converse(writer: Writer, reader: &mut Reader, state: &mut Session<'_>) -> End {
     let mut writer = Some(writer);
     let mut sending: Option<Sending> = None;
     let mut received = 0;
@@ -306,8 +316,9 @@ struct PendingClear {
     send_at: Option<Instant>,
 }
 
-struct Session {
-    mode: Mode,
+struct Session<'a> {
+    audio: Option<&'a mut AudioDiagnostics>,
+    mode: ObservationProfile,
     evidence: Evidence,
     origin: Instant,
     playout: Playout,
@@ -322,9 +333,10 @@ struct Session {
     ambiguous: bool,
 }
 
-impl Session {
-    fn new(mode: Mode, evidence: Evidence, origin: Instant) -> Self {
+impl Session<'_> {
+    fn new(mode: ObservationProfile, evidence: Evidence, origin: Instant) -> Self {
         Self {
+            audio: None,
             mode,
             evidence,
             origin,
@@ -457,8 +469,8 @@ impl Session {
     }
 
     fn receive_clear(&mut self, now: Instant) -> Result<(), End> {
-        let overlap =
-            self.pending.is_some() || (matches!(self.mode, Mode::Single(_)) && self.clears != 0);
+        let overlap = self.pending.is_some()
+            || (matches!(self.mode, ObservationProfile::Single(_)) && self.clears != 0);
         self.record(
             now,
             if overlap {
@@ -507,7 +519,11 @@ impl Session {
         match message {
             Application::PlayAudio { stream_id, media } => {
                 let valid = self.accepts_stream(now, stream_id.as_deref());
-                let Some(bytes) = media.decode() else {
+                let decoded = media.decode();
+                if let Some(audio) = self.audio.as_deref_mut() {
+                    audio.observe(decoded.as_deref());
+                }
+                let Ok(bytes) = decoded else {
                     self.problem(now, Problem::InvalidAudio);
                     return Ok(());
                 };
@@ -587,35 +603,14 @@ enum Application {
     },
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Media {
-    content_type: String,
-    sample_rate: u32,
-    payload: String,
-}
-
-impl Media {
-    fn decode(self) -> Option<Vec<u8>> {
-        if self.content_type != CONTENT_TYPE
-            || self.sample_rate != SAMPLE_RATE
-            || self.payload.len() > MAX_AUDIO_BYTES.div_ceil(3) * 4
-        {
-            return None;
-        }
-        let bytes = STANDARD.decode(self.payload).ok()?;
-        (!bytes.is_empty() && bytes.len() <= MAX_AUDIO_BYTES).then_some(bytes)
-    }
-}
-
-fn classify(mode: Mode, bytes: &[u8]) -> Turn {
+fn classify(mode: ObservationProfile, bytes: &[u8]) -> Turn {
     if !mode.fixture() || bytes.len() != FRAME_SAMPLES {
         Turn::Unknown
     } else if bytes.iter().all(|&byte| byte == 0xde) {
         Turn::A
     } else if bytes.iter().all(|&byte| byte == 0x5e) {
         Turn::B
-    } else if matches!(mode, Mode::Two(_)) && bytes.iter().all(|&byte| byte == 0x3c) {
+    } else if matches!(mode, ObservationProfile::Two(_)) && bytes.iter().all(|&byte| byte == 0x3c) {
         Turn::C
     } else {
         Turn::Unknown
@@ -657,7 +652,11 @@ mod tests {
             fixture: false,
             ack_delay: None,
         };
-        let mut session = Session::new(Mode::Single(profile), Evidence::new(false), origin);
+        let mut session = Session::new(
+            ObservationProfile::Single(profile),
+            Evidence::new(false),
+            origin,
+        );
         session.next_send(origin).unwrap();
         let now = origin + Duration::from_micros(20_123);
         session.arm_media(now);
@@ -669,15 +668,15 @@ mod tests {
 
     #[test]
     fn only_complete_fixture_frames_have_turn_labels() {
-        let generic = Mode::Single(Profile {
+        let generic = ObservationProfile::Single(Profile {
             fixture: false,
             ack_delay: None,
         });
-        let single = Mode::Single(Profile {
+        let single = ObservationProfile::Single(Profile {
             fixture: true,
             ack_delay: None,
         });
-        let two = Mode::Two([None, None]);
+        let two = ObservationProfile::Two([None, None]);
         assert_eq!(classify(single, &[0x3c; 160]), Turn::Unknown);
         assert_eq!(classify(two, &[0x3c; 159]), Turn::Unknown);
         assert_eq!(classify(two, &[0x3c; 160]), Turn::C);
@@ -693,7 +692,7 @@ mod tests {
     fn a_clear_received_during_a_pending_ack_write_cannot_arm_a_second_ack() {
         let origin = Instant::now();
         let mut session = Session::new(
-            Mode::Two([Some(Duration::ZERO); 2]),
+            ObservationProfile::Two([Some(Duration::ZERO); 2]),
             Evidence::new(true),
             origin,
         );
@@ -737,7 +736,11 @@ mod tests {
             fixture: true,
             ack_delay: Some(Duration::ZERO),
         };
-        let mut session = Session::new(Mode::Single(profile), Evidence::new(true), origin);
+        let mut session = Session::new(
+            ObservationProfile::Single(profile),
+            Evidence::new(true),
+            origin,
+        );
         for text in [
             r#"{"event":"clearAudio"}"#.to_owned(),
             r#"{"event":"clearAudio","streamId":"wrong"}"#.to_owned(),
@@ -771,7 +774,7 @@ mod tests {
             sample_rate: SAMPLE_RATE,
             payload: STANDARD.encode(vec![0xff; MAX_AUDIO_BYTES + 1]),
         };
-        assert!(oversized.decode().is_none());
+        assert!(oversized.decode().is_err());
     }
 
     #[tokio::test]
