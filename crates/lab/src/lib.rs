@@ -1,6 +1,7 @@
 //! Synthetic paired replay using the client engine and the independent offline auditor.
 
 mod scenario;
+pub mod shrink;
 mod simulation;
 
 use std::{fmt, io};
@@ -49,7 +50,7 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize)]
 pub struct Timing {
     pub ready_us: Option<u64>,
     pub clear_receipt_us: Option<u64>,
