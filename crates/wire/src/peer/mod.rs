@@ -1,6 +1,9 @@
 //! A local WebSocket client which acts as the stream peer of an external app.
 
+mod diagnostics;
 mod playout;
+
+pub use diagnostics::AudioDiagnostics;
 
 use std::{
     future::{Future, poll_fn},
@@ -31,6 +34,7 @@ use crate::{
     audio::{CONTENT_TYPE, SAMPLE_RATE},
     protocol::MAX_FRAME_BYTES,
 };
+use diagnostics::Media;
 use playout::Playout;
 
 const STREAM: &str = "voicetrace-local-s1";
@@ -90,11 +94,48 @@ pub struct Profile {
     pub ack_delay: Option<Duration>,
 }
 
+#[derive(Clone, Copy)]
+pub enum ObservationProfile {
+    Single(Profile),
+    Two([Option<Duration>; 2]),
+}
+
+impl ObservationProfile {
+    fn fixture(self) -> bool {
+        match self {
+            Self::Single(profile) => profile.fixture,
+            Self::Two(_) => true,
+        }
+    }
+
+    fn delays(self) -> [Option<Duration>; 2] {
+        match self {
+            Self::Single(profile) => [profile.ack_delay, None],
+            Self::Two(delays) => delays,
+        }
+    }
+}
+
 pub async fn observe(target: Target, profile: Profile) -> Evidence {
-    let mut evidence = Evidence::new(profile.fixture);
-    if profile
-        .ack_delay
-        .is_some_and(|delay| delay > Duration::from_millis(MAX_ACK_DELAY_MS))
+    observe_session(target, ObservationProfile::Single(profile), None).await
+}
+
+pub async fn observe_two(target: Target, delays: [Option<Duration>; 2]) -> Evidence {
+    observe_session(target, ObservationProfile::Two(delays), None).await
+}
+
+/// Observe a local application with an optional metadata-only audio summary.
+pub async fn observe_session(
+    target: Target,
+    mode: ObservationProfile,
+    audio: Option<&mut AudioDiagnostics>,
+) -> Evidence {
+    let mut evidence = Evidence::new(mode.fixture());
+    if mode
+        .delays()
+        .into_iter()
+        .flatten()
+        .any(|delay| delay > Duration::from_millis(MAX_ACK_DELAY_MS))
     {
         evidence.end = End::Limit;
         return evidence;
@@ -120,7 +161,8 @@ pub async fn observe(target: Target, profile: Profile) -> Evidence {
     };
 
     let (writer, mut reader) = socket.split();
-    let mut state = Session::new(profile, evidence, Instant::now());
+    let mut state = Session::new(mode, evidence, Instant::now());
+    state.audio = audio;
     let end = converse(writer, &mut reader, &mut state).await;
     state.evidence.end = end;
     state.evidence
@@ -130,7 +172,7 @@ pub async fn observe(target: Target, profile: Profile) -> Evidence {
 enum Role {
     Start,
     Media,
-    Ack,
+    Ack(u8),
     Marker(u32),
 }
 
@@ -166,10 +208,10 @@ impl Sending {
         }
     }
 
-    fn poll(&mut self, cx: &mut Context<'_>, state: &mut Session) -> Poll<(Writer, bool)> {
+    fn poll(&mut self, cx: &mut Context<'_>, state: &mut Session<'_>) -> Poll<(Writer, bool)> {
         if !self.started {
             self.started = true;
-            if matches!(self.role, Role::Ack) {
+            if matches!(self.role, Role::Ack(_)) {
                 state.record(Instant::now(), Event::AckBegin);
             }
         }
@@ -177,7 +219,7 @@ impl Sending {
     }
 }
 
-async fn converse(writer: Writer, reader: &mut Reader, state: &mut Session) -> End {
+async fn converse(writer: Writer, reader: &mut Reader, state: &mut Session<'_>) -> End {
     let mut writer = Some(writer);
     let mut sending: Option<Sending> = None;
     let mut received = 0;
@@ -203,7 +245,7 @@ async fn converse(writer: Writer, reader: &mut Reader, state: &mut Session) -> E
         tokio::select! {
             biased;
             _ = sleep_until(wake) => {}
-            // Already-readable traffic wins over send progress. A B received
+            // Already-readable traffic wins over send progress. Audio received
             // during a pending ack send is therefore visible as overlap.
             message = reader.next() => {
                 received += 1;
@@ -229,7 +271,7 @@ async fn converse(writer: Writer, reader: &mut Reader, state: &mut Session) -> E
                 writer = Some(sink);
                 let role = sending.take().expect("pending write").role;
                 if !sent {
-                    if matches!(role, Role::Ack) {
+                    if matches!(role, Role::Ack(_)) {
                         state.record(Instant::now(), Event::AckFailed);
                     }
                     break End::WriteFailed;
@@ -269,8 +311,14 @@ async fn close_peer(writer: &mut Writer, reader: &mut Reader) -> bool {
     false
 }
 
-struct Session {
-    profile: Profile,
+struct PendingClear {
+    cycle: u8,
+    send_at: Option<Instant>,
+}
+
+struct Session<'a> {
+    audio: Option<&'a mut AudioDiagnostics>,
+    mode: ObservationProfile,
     evidence: Evidence,
     origin: Instant,
     playout: Playout,
@@ -280,14 +328,16 @@ struct Session {
     media_at: Option<Instant>,
     media_seq: u64,
     observation_end: Option<Instant>,
-    clear_seen: bool,
-    ack_at: Option<Instant>,
+    clears: u8,
+    pending: Option<PendingClear>,
+    ambiguous: bool,
 }
 
-impl Session {
-    fn new(profile: Profile, evidence: Evidence, origin: Instant) -> Self {
+impl Session<'_> {
+    fn new(mode: ObservationProfile, evidence: Evidence, origin: Instant) -> Self {
         Self {
-            profile,
+            audio: None,
+            mode,
             evidence,
             origin,
             playout: Playout::new(origin),
@@ -297,8 +347,9 @@ impl Session {
             media_at: None,
             media_seq: 0,
             observation_end: None,
-            clear_seen: false,
-            ack_at: None,
+            clears: 0,
+            pending: None,
+            ambiguous: false,
         }
     }
 
@@ -330,10 +381,14 @@ impl Session {
             .unwrap_or(self.origin + STARTUP)
             .min(self.origin + SESSION);
         if idle_writer {
-            [self.media_at, self.ack_at, self.playout.next_due()]
-                .into_iter()
-                .flatten()
-                .fold(end, Instant::min)
+            [
+                self.media_at,
+                self.pending.as_ref().and_then(|clear| clear.send_at),
+                self.playout.next_due(),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(end, Instant::min)
         } else {
             end
         }
@@ -352,10 +407,12 @@ impl Session {
                 }),
             ));
         }
-        if self.ack_at.is_some_and(|at| at <= now) {
-            self.ack_at = None;
+        if let Some(clear) = self.pending.as_mut()
+            && clear.send_at.is_some_and(|at| at <= now)
+        {
+            clear.send_at = None;
             return Some(Outbound::json(
-                Role::Ack,
+                Role::Ack(clear.cycle),
                 json!({"event":"clearedAudio","streamId":STREAM}),
             ));
         }
@@ -391,7 +448,7 @@ impl Session {
         match role {
             Role::Start => {
                 self.record(now, Event::StartSent);
-                if !self.profile.fixture {
+                if !self.mode.fixture() {
                     self.arm_media(now);
                 }
             }
@@ -402,9 +459,42 @@ impl Session {
                 }
                 self.media_at = Some(now + MEDIA_PERIOD);
             }
-            Role::Ack => self.record(now, Event::AckDone),
+            Role::Ack(cycle) => {
+                debug_assert_eq!(self.pending.as_ref().map(|clear| clear.cycle), Some(cycle));
+                self.record(now, Event::AckDone);
+                self.pending = None;
+            }
             Role::Marker(marker) => self.record(now, Event::MarkerSent { marker }),
         }
+    }
+
+    fn receive_clear(&mut self, now: Instant) -> Result<(), End> {
+        let overlap = self.pending.is_some()
+            || (matches!(self.mode, ObservationProfile::Single(_)) && self.clears != 0);
+        self.record(
+            now,
+            if overlap {
+                Event::AdditionalClearRx
+            } else {
+                Event::ClearRx
+            },
+        );
+        for marker in self.playout.clear(now) {
+            self.record(now, Event::MarkerCancelled { marker });
+        }
+        if overlap {
+            self.ambiguous = true;
+        } else if self.ambiguous || self.clears == 2 {
+            return Err(End::Limit);
+        } else {
+            let send_at = self.mode.delays()[usize::from(self.clears)].map(|delay| now + delay);
+            self.clears += 1;
+            self.pending = Some(PendingClear {
+                cycle: self.clears,
+                send_at,
+            });
+        }
+        Ok(())
     }
 
     fn accepts_stream(&mut self, now: Instant, stream: Option<&str>) -> bool {
@@ -429,11 +519,15 @@ impl Session {
         match message {
             Application::PlayAudio { stream_id, media } => {
                 let valid = self.accepts_stream(now, stream_id.as_deref());
-                let Some(bytes) = media.decode() else {
+                let decoded = media.decode();
+                if let Some(audio) = self.audio.as_deref_mut() {
+                    audio.observe(decoded.as_deref());
+                }
+                let Ok(bytes) = decoded else {
                     self.problem(now, Problem::InvalidAudio);
                     return Ok(());
                 };
-                let turn = classify(self.profile.fixture, &bytes);
+                let turn = classify(self.mode, &bytes);
                 self.record(
                     now,
                     Event::AudioRx {
@@ -474,16 +568,7 @@ impl Session {
                 if !self.accepts_stream(now, stream_id.as_deref()) {
                     return Ok(());
                 }
-                if self.clear_seen {
-                    self.record(now, Event::AdditionalClearRx);
-                } else {
-                    self.clear_seen = true;
-                    self.record(now, Event::ClearRx);
-                    self.ack_at = self.profile.ack_delay.map(|delay| now + delay);
-                }
-                for marker in self.playout.clear(now) {
-                    self.record(now, Event::MarkerCancelled { marker });
-                }
+                self.receive_clear(now)?;
             }
             Application::Stop { stream_id } if self.accepts_stream(now, stream_id.as_deref()) => {
                 self.record(now, Event::ApplicationStop);
@@ -518,34 +603,15 @@ enum Application {
     },
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Media {
-    content_type: String,
-    sample_rate: u32,
-    payload: String,
-}
-
-impl Media {
-    fn decode(self) -> Option<Vec<u8>> {
-        if self.content_type != CONTENT_TYPE
-            || self.sample_rate != SAMPLE_RATE
-            || self.payload.len() > MAX_AUDIO_BYTES.div_ceil(3) * 4
-        {
-            return None;
-        }
-        let bytes = STANDARD.decode(self.payload).ok()?;
-        (!bytes.is_empty() && bytes.len() <= MAX_AUDIO_BYTES).then_some(bytes)
-    }
-}
-
-fn classify(fixture: bool, bytes: &[u8]) -> Turn {
-    if !fixture || bytes.len() != FRAME_SAMPLES {
+fn classify(mode: ObservationProfile, bytes: &[u8]) -> Turn {
+    if !mode.fixture() || bytes.len() != FRAME_SAMPLES {
         Turn::Unknown
     } else if bytes.iter().all(|&byte| byte == 0xde) {
         Turn::A
     } else if bytes.iter().all(|&byte| byte == 0x5e) {
         Turn::B
+    } else if matches!(mode, ObservationProfile::Two(_)) && bytes.iter().all(|&byte| byte == 0x3c) {
+        Turn::C
     } else {
         Turn::Unknown
     }
@@ -586,7 +652,11 @@ mod tests {
             fixture: false,
             ack_delay: None,
         };
-        let mut session = Session::new(profile, Evidence::new(false), origin);
+        let mut session = Session::new(
+            ObservationProfile::Single(profile),
+            Evidence::new(false),
+            origin,
+        );
         session.next_send(origin).unwrap();
         let now = origin + Duration::from_micros(20_123);
         session.arm_media(now);
@@ -598,12 +668,65 @@ mod tests {
 
     #[test]
     fn only_complete_fixture_frames_have_turn_labels() {
-        assert_eq!(classify(false, &[0xde; 160]), Turn::Unknown);
-        assert_eq!(classify(true, &[0xde; 159]), Turn::Unknown);
-        assert_eq!(classify(true, &[0xde; 161]), Turn::Unknown);
-        assert_eq!(classify(true, &[0xde; 160]), Turn::A);
-        assert_eq!(classify(true, &[0x5e; 160]), Turn::B);
-        assert_eq!(classify(true, &[0; 160]), Turn::Unknown);
+        let generic = ObservationProfile::Single(Profile {
+            fixture: false,
+            ack_delay: None,
+        });
+        let single = ObservationProfile::Single(Profile {
+            fixture: true,
+            ack_delay: None,
+        });
+        let two = ObservationProfile::Two([None, None]);
+        assert_eq!(classify(single, &[0x3c; 160]), Turn::Unknown);
+        assert_eq!(classify(two, &[0x3c; 159]), Turn::Unknown);
+        assert_eq!(classify(two, &[0x3c; 160]), Turn::C);
+        assert_eq!(classify(generic, &[0xde; 160]), Turn::Unknown);
+        assert_eq!(classify(single, &[0xde; 159]), Turn::Unknown);
+        assert_eq!(classify(single, &[0xde; 161]), Turn::Unknown);
+        assert_eq!(classify(single, &[0xde; 160]), Turn::A);
+        assert_eq!(classify(single, &[0x5e; 160]), Turn::B);
+        assert_eq!(classify(single, &[0; 160]), Turn::Unknown);
+    }
+
+    #[test]
+    fn a_clear_received_during_a_pending_ack_write_cannot_arm_a_second_ack() {
+        let origin = Instant::now();
+        let mut session = Session::new(
+            ObservationProfile::Two([Some(Duration::ZERO); 2]),
+            Evidence::new(true),
+            origin,
+        );
+        assert!(matches!(
+            session.next_send(origin).unwrap().role,
+            Role::Start
+        ));
+        session.receive_clear(origin).unwrap();
+        let ack = session.next_send(origin).unwrap();
+        assert!(matches!(ack.role, Role::Ack(1)));
+        let mut sending = Sending {
+            role: ack.role,
+            started: false,
+            task: Box::pin(std::future::pending()),
+        };
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(sending.poll(&mut cx, &mut session).is_pending());
+        let later = Instant::now();
+        session.receive_clear(later).unwrap();
+        assert!(sending.poll(&mut cx, &mut session).is_pending());
+        assert_eq!(session.clears, 1);
+        assert!(session.next_send(later).is_none());
+        assert_eq!(
+            session
+                .evidence
+                .rows()
+                .iter()
+                .map(|row| row.event)
+                .collect::<Vec<_>>(),
+            [Event::ClearRx, Event::AckBegin, Event::AdditionalClearRx]
+        );
+        session.sent(Instant::now(), ack.role);
+        assert!(session.pending.is_none());
+        assert!(session.next_send(Instant::now()).is_none());
     }
 
     #[test]
@@ -613,7 +736,11 @@ mod tests {
             fixture: true,
             ack_delay: Some(Duration::ZERO),
         };
-        let mut session = Session::new(profile, Evidence::new(true), origin);
+        let mut session = Session::new(
+            ObservationProfile::Single(profile),
+            Evidence::new(true),
+            origin,
+        );
         for text in [
             r#"{"event":"clearAudio"}"#.to_owned(),
             r#"{"event":"clearAudio","streamId":"wrong"}"#.to_owned(),
@@ -622,7 +749,7 @@ mod tests {
         ] {
             session.receive(origin, &text).unwrap();
         }
-        assert!(session.ack_at.is_none());
+        assert!(session.pending.is_none());
         assert!(session.playout.next_due().is_none());
         let problems: Vec<_> = session
             .evidence
@@ -647,7 +774,7 @@ mod tests {
             sample_rate: SAMPLE_RATE,
             payload: STANDARD.encode(vec![0xff; MAX_AUDIO_BYTES + 1]),
         };
-        assert!(oversized.decode().is_none());
+        assert!(oversized.decode().is_err());
     }
 
     #[tokio::test]

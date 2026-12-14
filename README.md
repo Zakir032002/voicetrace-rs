@@ -4,6 +4,19 @@ A voice agent is playing reply A when the caller interrupts. The agent requests
 a playback clear and prepares reply B. VoiceTrace exercises what happens when
 B becomes ready before confirmation that the clear completed.
 
+## Day 9 audio validation
+
+```bash
+cargo run --locked -p vt -- test ws://127.0.0.1:8000/media \
+  --profile vobiz-barge-in --audio-diagnostics --out target/day9/manual-01
+```
+
+Use a controlled loopback application and a fresh output directory.
+The optional `audio.json` summarizes format and payload errors,
+plausible WAVE containers, and nominal frame duration. For codec
+conformance, compare every PCM16 input with Python and FFmpeg.
+[Measurements and reproduction commands](docs/day-9-results.md)
+
 ## Day 7 external WebSocket peer
 
 ```bash
