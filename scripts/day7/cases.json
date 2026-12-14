@@ -1,0 +1,100 @@
+[
+  {
+    "variant": "original",
+    "ack_delay_ms": 80,
+    "exit": 1,
+    "code": "missing_stream_id",
+    "counts": {
+      "a": 100,
+      "b": 2,
+      "checkpoints": 0,
+      "clear": 0,
+      "missing_stream_id": 102
+    },
+    "control_timeout": false
+  },
+  {
+    "variant": "envelope",
+    "ack_delay_ms": 0,
+    "exit": 0,
+    "code": "observed_after_ack",
+    "counts": {
+      "a": 100,
+      "b": 2,
+      "checkpoints": 2,
+      "clear": 1,
+      "missing_stream_id": 0
+    },
+    "control_timeout": false
+  },
+  {
+    "variant": "envelope",
+    "ack_delay_ms": 80,
+    "exit": 1,
+    "code": "observed_before_ack",
+    "counts": {
+      "a": 100,
+      "b": 2,
+      "checkpoints": 2,
+      "clear": 1,
+      "missing_stream_id": 0
+    },
+    "control_timeout": false
+  },
+  {
+    "variant": "envelope",
+    "ack_delay_ms": 250,
+    "exit": 1,
+    "code": "observed_before_ack",
+    "counts": {
+      "a": 100,
+      "b": 2,
+      "checkpoints": 2,
+      "clear": 1,
+      "missing_stream_id": 0
+    },
+    "control_timeout": false
+  },
+  {
+    "variant": "gated",
+    "ack_delay_ms": 80,
+    "exit": 0,
+    "code": "observed_after_ack",
+    "counts": {
+      "a": 100,
+      "b": 2,
+      "checkpoints": 2,
+      "clear": 1,
+      "missing_stream_id": 0
+    },
+    "control_timeout": false
+  },
+  {
+    "variant": "gated",
+    "ack_delay_ms": 250,
+    "exit": 2,
+    "code": "no_b_observed",
+    "counts": {
+      "a": 100,
+      "b": 0,
+      "checkpoints": 1,
+      "clear": 1,
+      "missing_stream_id": 0
+    },
+    "control_timeout": true
+  },
+  {
+    "variant": "gated",
+    "ack_delay_ms": null,
+    "exit": 2,
+    "code": "no_b_observed",
+    "counts": {
+      "a": 100,
+      "b": 0,
+      "checkpoints": 1,
+      "clear": 1,
+      "missing_stream_id": 0
+    },
+    "control_timeout": true
+  }
+]

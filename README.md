@@ -4,6 +4,19 @@ A voice agent is playing reply A when the caller interrupts. The agent requests
 a playback clear and prepares reply B. VoiceTrace exercises what happens when
 B becomes ready before confirmation that the clear completed.
 
+## Day 7 external WebSocket peer
+
+```bash
+cargo run --locked -p vt -- test ws://127.0.0.1:8000/media \
+  --profile vobiz-barge-in --ack-delay-ms 80 --out target/day7/manual-01
+```
+
+Use an explicit numeric loopback URL and a fresh output directory. The peer
+writes `peer.jsonl` and `report.json`. Generic runs report wire behavior with
+unknown turn attribution. The pinned Python example uses an opt-in fixture
+whose synthetic audio tags identify A and B on the wire.
+[Run the seven-case matrix and see measured results](docs/day-7-results.md)
+
 ## Day 6 correctness and benchmarks
 
 On Linux, run the opt-in release benchmark with the pinned Rust toolchain

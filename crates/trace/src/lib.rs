@@ -1,5 +1,7 @@
 //! Bounded, allowlisted observations and the independent JSONL v1 codec.
 
+pub mod peer;
+
 use std::{
     fmt,
     io::{self, BufRead, BufReader, Read, Write},

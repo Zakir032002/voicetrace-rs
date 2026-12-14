@@ -1,6 +1,7 @@
 //! Local, single-session Vobiz-compatible WebSocket service.
 
 mod audio;
+pub mod peer;
 mod protocol;
 mod report;
 mod session;

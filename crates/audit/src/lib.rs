@@ -1,5 +1,7 @@
 //! Offline validation over public observations. No session or decision-engine dependency.
 
+pub mod peer;
+
 use std::{fmt, io::Read};
 
 use serde::Serialize;
@@ -22,7 +24,7 @@ impl Verdict {
         }
     }
 
-    const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Pass => "PASS",
             Self::Fail => "FAIL",
