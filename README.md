@@ -4,6 +4,21 @@ A voice agent is playing reply A when the caller interrupts. The agent requests
 a playback clear and prepares reply B. VoiceTrace exercises what happens when
 B becomes ready before confirmation that the clear completed.
 
+## Day 6 correctness and benchmarks
+
+On Linux, run the opt-in release benchmark with the pinned Rust toolchain
+and Python 3. Use a fresh output directory.
+
+```bash
+bash scripts/bench_day6.sh target/day6/bench 42
+```
+
+The runner writes per-trial latency, throughput, tracing overhead, separate
+process peak RSS, and build metadata to `benchmark.json`. These are local
+compute measurements. The seeded correctness sweep and the small benchmark
+sanity test run with `cargo test --workspace --locked`.
+[Methodology and measured results](docs/day-6-results.md)
+
 ## Day 5 reduce and report
 
 ```bash

@@ -180,6 +180,10 @@ impl Trace {
         &self.rows
     }
 
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
     /// Write compact UTF-8 lines, hashing the actual serialized bytes.
     pub fn write(&self, mut writer: impl Write) -> io::Result<()> {
         let mut digest = Sha256::new();

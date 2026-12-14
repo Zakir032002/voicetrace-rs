@@ -12,3 +12,10 @@ toml = "0.8"
 vt-audit = { path = "../audit" }
 vt-core = { path = "../core" }
 vt-trace = { path = "../trace" }
+
+[dev-dependencies]
+serde_json = "1"
+
+[[example]]
+name = "day6_bench"
+test = true
