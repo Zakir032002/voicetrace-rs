@@ -377,5 +377,14 @@ mod tests {
             queue.push(10, Action::Ready),
             Err(Error::WorkLimit)
         ));
+        let at_limit = queue.jobs.len();
+        for _ in 0..128 {
+            assert!(matches!(
+                queue.push(10, Action::Ready),
+                Err(Error::WorkLimit)
+            ));
+        }
+        assert_eq!(queue.jobs.len(), at_limit);
+        assert_eq!(queue.inserted, MAX_WORK);
     }
 }

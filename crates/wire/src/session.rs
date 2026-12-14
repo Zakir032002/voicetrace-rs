@@ -733,4 +733,34 @@ mod tests {
         assert_eq!(session.summary.clear_writes, 0);
         assert_eq!(session.summary.engine_end, Some("clear_write_failed"));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_writes_leave_subsequent_sessions_usable() {
+        for _ in 0..16 {
+            let sink = TestSink {
+                flush_delay: Some(Box::pin(tokio::time::sleep(Duration::from_secs(5)))),
+                ..TestSink::default()
+            };
+            let mut stalled = interruption(sink);
+            begin_fault_capture(&mut stalled);
+            assert_eq!(stalled.on_timer().await, Err(Outcome::ClearWriteFailed));
+            assert_eq!(stalled.socket.attempts, 1);
+            verify_uncertain_write(
+                stalled,
+                Outcome::ClearWriteFailed,
+                Record::ClearWriteUnknown,
+                Record::ClearWritten,
+            );
+
+            let mut healthy = interruption(TestSink::default());
+            healthy.on_timer().await.unwrap();
+            healthy.on_input(confirmation()).await.unwrap();
+            tokio::time::advance(READY_DELAY).await;
+            healthy.on_timer().await.unwrap();
+            healthy.write_audio_or_marker().await.unwrap();
+            assert_eq!(healthy.socket.attempts, 2);
+            assert_eq!(healthy.summary.clear_writes, 1);
+            assert_eq!(healthy.summary.b_starts, 1);
+        }
+    }
 }
