@@ -11,7 +11,10 @@ pub struct CycleWitness {
 #[derive(Serialize)]
 pub struct Cycle {
     pub cycle: u8,
+    /// Primary finding for the cycle, including any retired audio.
     pub code: &'static str,
+    /// Timing of the expected replacement, independent of other frames.
+    pub replacement_ordering: &'static str,
     pub early_by_us: Option<u64>,
     pub witness: CycleWitness,
 }
@@ -160,7 +163,12 @@ pub fn evaluate_two(evidence: &Evidence, omitted: [bool; 2]) -> MultiReport {
         }
         cycles.push(Cycle {
             cycle: index as u8 + 1,
-            code: finding.code,
+            code: if intact && index == 1 && windows.retired_b_rx.is_some() {
+                "retired_turn_audio"
+            } else {
+                finding.code
+            },
+            replacement_ordering: finding.code,
             early_by_us,
             witness,
         });
@@ -303,6 +311,26 @@ mod tests {
             evidence.observe(0, event);
         }
         evidence
+    }
+
+    #[test]
+    fn stale_b_fails_cycle_two_even_when_c_follows_the_ack() {
+        let evidence = second_at_tied_tick(&[
+            Event::AckBegin,
+            Event::AckDone,
+            audio(Turn::B),
+            audio(Turn::C),
+        ]);
+        let report = evaluate_two(&evidence, [false, false]);
+        assert_eq!(report.verdict, Verdict::Fail);
+        assert_eq!(report.code, "retired_turn_audio");
+        assert_eq!(report.cycles[0].code, "observed_after_ack");
+        let second = &report.cycles[1];
+        assert_eq!(second.code, "retired_turn_audio");
+        assert_eq!(second.replacement_ordering, "observed_after_ack");
+        assert_eq!(second.early_by_us, None);
+        assert_eq!(report.retired_b_rx, Some(Point { seq: 9, us: 0 }));
+        assert_eq!(second.witness.first_rx, Some(Point { seq: 10, us: 0 }));
     }
 
     #[test]

@@ -539,7 +539,13 @@ async fn two_clear_loopback_matrix() {
                     assert!(seq(first) < seq(begin));
                     assert_eq!(cycle["early_by_us"], us(begin) - us(first));
                 } else {
-                    assert_eq!(cycle["code"], "observed_after_ack");
+                    let expected = if index == 1 && case == TwoCase::RetiredB {
+                        "retired_turn_audio"
+                    } else {
+                        "observed_after_ack"
+                    };
+                    assert_eq!(cycle["code"], expected);
+                    assert_eq!(cycle["replacement_ordering"], "observed_after_ack");
                     assert!(seq(done) < seq(first));
                     assert!(cycle["early_by_us"].is_null());
                 }

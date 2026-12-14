@@ -140,9 +140,30 @@ acknowledgement for a later clear cannot be distinguished by a private
 counter after that later clear is written. Loopback timings measure
 peer observation and send progress.
 
-The workspace contained the Day 8 specification alone. The suggested
-Day 7 patch could not be checked directly, so the two specified corrections
-were applied from the reviewed source and tested. The supplied Day 8
-Python runner was unavailable, so the eight results above come from the
-independent Rust loopback test. Verification with the supplied runner
-remains pending.
+## Independent Python acceptance
+
+The runner recovered from the Day 9 handoff has SHA-256
+`f16eedc40d0f450ea16f0f7d9d9d135d338e82a463850d34aa9f7a109b4fd4b8`.
+The uncorrected binary matched the first seven predictions and exited the
+runner with `ValueError: cycle verdicts` in the retired-B case. The
+session failed as expected, but cycle 2 reported only C's safe timing.
+
+The corrected binary matched **8/8** with the byte-identical Python runner
+at 80 ms holds. The Rust WebSocket suite separately matched **8/8** with
+250 ms holds. In the Python early-C case, C arrived at sequence 141 and
+84,680 µs, 81,027 µs before ACK 2 began at sequence 145 and 165,707 µs.
+Cycle 1 passed. In the retired-B case, ACK 2 completed at sequence 142
+and 167,597 µs, retired B arrived at 143 and 167,891 µs, and C arrived at
+144 and 168,026 µs. Cycle 2 reports `retired_turn_audio` as the primary
+finding and `observed_after_ack` as the independent
+`replacement_ordering` for C.
+
+The Python runner is required in the workspace CI job and also runs
+locally with Python 3.12 and websockets 16.0. Reuse the Day 7 environment
+and choose a fresh output path.
+
+```bash
+cargo build --locked -p vt
+target/day7/venv/bin/python scripts/day8/run_day8.py --vt target/debug/vt --out target/day8/after-01
+cargo test --locked -p vt --test external_peer two_clear
+```
