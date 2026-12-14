@@ -1,0 +1,340 @@
+{
+  "version": 1,
+  "environment": {
+    "commit": "3459d3f05750704f774e2b56c0856e8fb51e05ea",
+    "dirty_worktree": false,
+    "rustc": "rustc 1.93.0 (254b59607 2026-01-19)\nbinary: rustc\ncommit-hash: 254b59607d4417e9dffbc307138ae5c86280fe4c\ncommit-date: 2026-01-19\nhost: x86_64-unknown-linux-gnu\nrelease: 1.93.0\nLLVM version: 21.1.8",
+    "cargo": "cargo 1.93.0 (083ac5135 2025-12-15)",
+    "build": "cargo build --locked --release -p vt-lab --example day6_bench --target-dir target",
+    "rustflags_from_environment": false,
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.18.64",
+    "architecture": "x86_64",
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "logical_cpus_visible": 5,
+    "cpu_affinity_count": 5,
+    "cgroup_cpu_max": "400000 100000",
+    "cgroup_memory_max": "34359738368"
+  },
+  "paired_trials": {
+    "decisions_identical": true,
+    "events_per_mode": 49152,
+    "seed": 42,
+    "serialized_bytes_per_trial": 9379840,
+    "sessions_per_mode": 8192,
+    "trials": [
+      {
+        "added_batch_ns_per_event": 31.677022298177086,
+        "added_batch_percent": 87.40249949337628,
+        "audit": {
+          "ns_per_trace": 7935.3890380859375,
+          "total_ns": 65006707,
+          "traces_per_second": 126017.76613603886
+        },
+        "core": {
+          "batch_ns": 1781401,
+          "batch_ns_per_event": 36.242696126302086,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 0,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 50,
+            "p95": 70,
+            "p99": 191
+          },
+          "events_per_second": 27591766.255885117
+        },
+        "order": [
+          "core",
+          "traced"
+        ],
+        "serialization": {
+          "ns_per_trace": 2910.3359375,
+          "total_ns": 23841472,
+          "traces_per_second": 343602.9453214969
+        },
+        "timer_ns": {
+          "p50": 20,
+          "p95": 30,
+          "p99": 130
+        },
+        "traced": {
+          "batch_ns": 3338390,
+          "batch_ns_per_event": 67.91971842447917,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 122880,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 50,
+            "p95": 80,
+            "p99": 180
+          },
+          "events_per_second": 14723264.807287345
+        }
+      },
+      {
+        "added_batch_ns_per_event": 15.030537923177082,
+        "added_batch_percent": 47.45116829348031,
+        "audit": {
+          "ns_per_trace": 9074.409057617188,
+          "total_ns": 74337559,
+          "traces_per_second": 110200.01342793621
+        },
+        "core": {
+          "batch_ns": 1556929,
+          "batch_ns_per_event": 31.675801595052082,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 0,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 40,
+            "p95": 50,
+            "p99": 51
+          },
+          "events_per_second": 31569840.37165471
+        },
+        "order": [
+          "traced",
+          "core"
+        ],
+        "serialization": {
+          "ns_per_trace": 2661.813232421875,
+          "total_ns": 21805574,
+          "traces_per_second": 375683.7586573048
+        },
+        "timer_ns": {
+          "p50": 20,
+          "p95": 30,
+          "p99": 31
+        },
+        "traced": {
+          "batch_ns": 2295710,
+          "batch_ns_per_event": 46.706339518229164,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 122880,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 50,
+            "p95": 60,
+            "p99": 70
+          },
+          "events_per_second": 21410369.7766704
+        }
+      },
+      {
+        "added_batch_ns_per_event": 19.934834798177086,
+        "added_batch_percent": 66.06637403833837,
+        "audit": {
+          "ns_per_trace": 8484.641479492188,
+          "total_ns": 69506183,
+          "traces_per_second": 117860.01829506304
+        },
+        "core": {
+          "batch_ns": 1483110,
+          "batch_ns_per_event": 30.1739501953125,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 0,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 40,
+            "p95": 50,
+            "p99": 51
+          },
+          "events_per_second": 33141169.56935089
+        },
+        "order": [
+          "core",
+          "traced"
+        ],
+        "serialization": {
+          "ns_per_trace": 2942.8753662109375,
+          "total_ns": 24108035,
+          "traces_per_second": 339803.72104155313
+        },
+        "timer_ns": {
+          "p50": 20,
+          "p95": 30,
+          "p99": 31
+        },
+        "traced": {
+          "batch_ns": 2462947,
+          "batch_ns_per_event": 50.108784993489586,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 122880,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 50,
+            "p95": 60,
+            "p99": 70
+          },
+          "events_per_second": 19956580.470468912
+        }
+      },
+      {
+        "added_batch_ns_per_event": 16.110229492187496,
+        "added_batch_percent": 50.6580395207558,
+        "audit": {
+          "ns_per_trace": 8268.052001953125,
+          "total_ns": 67731882,
+          "traces_per_second": 120947.47345127662
+        },
+        "core": {
+          "batch_ns": 1563128,
+          "batch_ns_per_event": 31.801920572916668,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 0,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 40,
+            "p95": 50,
+            "p99": 51
+          },
+          "events_per_second": 31444641.76957997
+        },
+        "order": [
+          "traced",
+          "core"
+        ],
+        "serialization": {
+          "ns_per_trace": 2903.2073974609375,
+          "total_ns": 23783075,
+          "traces_per_second": 344446.6285373107
+        },
+        "timer_ns": {
+          "p50": 20,
+          "p95": 30,
+          "p99": 31
+        },
+        "traced": {
+          "batch_ns": 2354978,
+          "batch_ns_per_event": 47.912150065104164,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 122880,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 50,
+            "p95": 60,
+            "p99": 70
+          },
+          "events_per_second": 20871532.557841305
+        }
+      },
+      {
+        "added_batch_ns_per_event": 22.294087727864586,
+        "added_batch_percent": 68.39399420541686,
+        "audit": {
+          "ns_per_trace": 8332.434326171875,
+          "total_ns": 68259302,
+          "traces_per_second": 120012.94709986926
+        },
+        "core": {
+          "batch_ns": 1602186,
+          "batch_ns_per_event": 32.5965576171875,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 0,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 40,
+            "p95": 50,
+            "p99": 51
+          },
+          "events_per_second": 30678086.064913813
+        },
+        "order": [
+          "core",
+          "traced"
+        ],
+        "serialization": {
+          "ns_per_trace": 3570.6077880859375,
+          "total_ns": 29250419,
+          "traces_per_second": 280064.36420620163
+        },
+        "timer_ns": {
+          "p50": 20,
+          "p95": 30,
+          "p99": 31
+        },
+        "traced": {
+          "batch_ns": 2697985,
+          "batch_ns_per_event": 54.890645345052086,
+          "counts": {
+            "closes": 8192,
+            "dropped": 0,
+            "effects": 40960,
+            "events": 49152,
+            "records": 122880,
+            "releases": 8192
+          },
+          "event_ns": {
+            "p50": 50,
+            "p95": 60,
+            "p99": 70
+          },
+          "events_per_second": 18218040.500595815
+        }
+      }
+    ],
+    "warmup_passes_per_mode": 2
+  },
+  "peak_rss": [
+    {
+      "events_per_pass": 49152,
+      "mode": "core",
+      "passes": 7,
+      "peak_rss_kib": 2800,
+      "seed": 42
+    },
+    {
+      "events_per_pass": 49152,
+      "mode": "traced",
+      "passes": 7,
+      "peak_rss_kib": 2904,
+      "seed": 42
+    }
+  ]
+}
