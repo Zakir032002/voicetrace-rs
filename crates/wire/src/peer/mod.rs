@@ -362,7 +362,7 @@ impl Session {
         if let Some(marker) = self.playout.ready(now) {
             return Some(Outbound::json(
                 Role::Marker(marker.alias),
-                json!({"event":"playedStream","streamId":STREAM,"name":marker.name}),
+                json!({"event":"playedStream","name":marker.name}),
             ));
         }
         if self.media_at.is_some_and(|at| at <= now) {
@@ -372,7 +372,7 @@ impl Session {
                 Role::Media,
                 json!({
                     "event":"media","sequenceNumber":self.media_seq,"streamId":STREAM,
-                    "media":{"track":"inbound","timestamp":self.tick(now).to_string(),
+                    "media":{"track":"inbound","timestamp":(self.tick(now) / 1_000).to_string(),
                         "chunk":self.media_seq,"payload":STANDARD.encode([0xff;FRAME_SAMPLES])},
                 }),
             ));
@@ -577,6 +577,23 @@ mod tests {
         ] {
             assert!(Target::parse(target).is_err());
         }
+    }
+
+    #[test]
+    fn wire_timestamp_floors_microseconds_to_milliseconds() {
+        let origin = Instant::now();
+        let profile = Profile {
+            fixture: false,
+            ack_delay: None,
+        };
+        let mut session = Session::new(profile, Evidence::new(false), origin);
+        session.next_send(origin).unwrap();
+        let now = origin + Duration::from_micros(20_123);
+        session.arm_media(now);
+        let media = session.next_send(now).unwrap().message;
+        let value: serde_json::Value = serde_json::from_str(media.to_text().unwrap()).unwrap();
+        assert_eq!(value["media"]["timestamp"], "20");
+        assert_eq!(session.tick(now), 20_123);
     }
 
     #[test]

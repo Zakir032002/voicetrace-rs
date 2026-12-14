@@ -96,7 +96,10 @@ async fn application(listener: TcpListener, case: Case) -> String {
         .await;
         let played = until(&mut socket, "playedStream").await;
         assert_eq!(played["name"], PRIVATE_MARKER);
-        assert_eq!(played["streamId"], stream);
+        assert_eq!(
+            played,
+            json!({"event":"playedStream","name":PRIVATE_MARKER})
+        );
     }
     if case == Case::EarlyDisconnect {
         socket.close(None).await.unwrap();
