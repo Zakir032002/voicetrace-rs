@@ -1,8 +1,32 @@
 # VoiceTrace-RS
 
-A voice agent is playing reply A when the caller interrupts. The agent requests
-a playback clear and prepares reply B. VoiceTrace exercises what happens when
-B becomes ready before confirmation that the clear completed.
+Test how a voice application handles an interruption over a real local
+WebSocket. Compare a premature replacement reply with a gated control,
+then inspect the clear, audio receipt, and acknowledgement witnesses.
+
+## Run the reviewer demo
+
+Use Bash, Git, the Rust toolchain in `rust-toolchain.toml`, and Python 3.12.
+The demo was tested with Rust 1.93.0, CPython 3.12.14, and websockets 16.0.
+Install the Python dependency and cache the locked Rust dependencies once.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install websockets==16.0
+cargo fetch --locked
+bash scripts/demo_day10.sh
+```
+
+The demo runs eight controlled loopback cases and checks the saved µ-law
+digest offline. Open the printed `share/index.html` path directly.
+The share folder includes a JSON summary and a SHA-256 manifest. Raw
+ledgers and the codec table stay alongside it in the run directory.
+
+The optional `bash scripts/demo_day10.sh --agent /path/to/agent.py`
+also runs the pinned Python example and compares the codec with Python
+and FFmpeg. See the walkthrough for the source pin and report commands.
+[Day 10 results and walkthrough](docs/day-10-results.md)
 
 ## Day 9 audio validation
 
