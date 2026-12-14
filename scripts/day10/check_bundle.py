@@ -38,6 +38,17 @@ def verify(raw, share):
         check(doc["verdict"] == verdict and doc["dropped"] == 0, "unexpected raw result")
         for key in ("verdict", "code", "cycles", "retired_b_rx"):
             check(doc[key] == cases[name][key], f"{name} lost evidence in {key}")
+        # Scan in wire order independently of the renderer and its witness offsets.
+        clears = 0
+        stale = None
+        for line in read(raw / name / "peer.jsonl").splitlines():
+            row = json.loads(line)
+            if row["event"] == "clear_rx":
+                clears += 1
+            elif clears == 2 and row["event"] == "audio_rx" and row["turn"] == "b":
+                stale = {"seq": row["seq"], "us": row["us"]}
+                break
+        check(stale == doc["retired_b_rx"], "retired B disagrees with raw evidence")
     for name in ("stale_gate", "retired_b"):
         case = cases[name]
         first, second = case["cycles"]

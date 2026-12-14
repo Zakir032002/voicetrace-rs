@@ -93,6 +93,26 @@ class BundleTests(unittest.TestCase):
         self.assertIsNone(case["intervals"][1]["early_by_us"])
         self.assertEqual(case["intervals"][1]["after_ack_us"], first["us"] - done["us"])
 
+    def corrupt_later_c(self):
+        path = self.run / "day8" / "both_gated" / "peer.jsonl"
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        replies = [r for r in rows if r["event"] == "audio_rx" and r["turn"] == "c"]
+        self.assertGreaterEqual(len(replies), 2)
+        replies[1]["turn"] = "b"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    def test_renderer_rejects_retired_b_after_first_c(self):
+        self.corrupt_later_c()
+        with self.assertRaisesRegex(ValueError, "invalid report evidence"):
+            bundle(self.run, self.share)
+        self.assertFalse(self.share.exists())
+
+    def test_checker_rejects_retired_b_after_first_c(self):
+        bundle(self.run, self.share)
+        self.corrupt_later_c()
+        with self.assertRaisesRegex(ValueError, "retired B"):
+            verify(self.run / "day8", self.share)
+
     def test_identical_inputs_render_identical_bytes(self):
         second = self.run / "another-share"
         bundle(self.run, self.share)

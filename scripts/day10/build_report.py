@@ -142,12 +142,15 @@ def case_report(path, name):
         cycles.append({"cycle": raw["cycle"], "code": raw["code"], "replacement_ordering": raw["replacement_ordering"],
                        "early_by_us": raw["early_by_us"], "witness": witness})
     retired = witness_point(doc["retired_b_rx"], rows, "audio_rx", "b")
-    if name == "retired_b":
-        points = cycles[1]["witness"]
+    # A B frame can follow the first C. Check the rest of cycle 2 even on PASS.
+    if len(clears) == 2:
         first_b = next((r["seq"] for r in rows[clears[1]:]
                         if r["event"] == "audio_rx" and r["turn"] == "b"), None)
-        require(retired and retired["seq"] == first_b
-                and points["ack_done"]["seq"] < retired["seq"] < points["first_rx"]["seq"],
+        require(first_b == (retired["seq"] if retired is not None else None),
+                "retired B disagrees with ledger")
+    if name == "retired_b":
+        points = cycles[1]["witness"]
+        require(retired and points["ack_done"]["seq"] < retired["seq"] < points["first_rx"]["seq"],
                 "retired B must follow ACK 2 and precede C")
     else:
         require(retired is None, "unexpected retired B observation")

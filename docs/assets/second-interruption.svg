@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 414" width="1120" height="414" role="img" aria-labelledby="title desc">
+  <title id="title">The two possible orders of reply C and the second acknowledgement</title>
+  <desc id="desc">On the local peer clock, stale_gate received C at 84,611 microseconds and began ACK 2 at 165,329. In the separate both_gated run, ACK 2 completed at 164,836 and C arrived at 165,066. Columns show observation order, not time to scale.</desc>
+  <style>
+    text { font-family: Arial, 'Liberation Sans', sans-serif; fill: #132e3d }
+    .small { font-family: 'DejaVu Sans Mono', monospace; font-weight: bold; font-size: 15px; letter-spacing: 1px }
+    .heading { font-size: 30px; font-weight: bold }
+    .event { font-size: 21px; font-weight: bold }
+    .stamp { font-family: 'DejaVu Sans Mono', monospace; font-size: 16px; fill: #405b68 }
+    .fail { fill: #ad391f }
+    .pass { fill: #056752 }
+    .light { fill: #f1f8fb }
+    .muted { fill: #506772 }
+  </style>
+  <rect width="1120" height="414" fill="#f6f9f8" rx="14"/>
+  <path d="M14 0H1106Q1120 0 1120 14V92H0V14Q0 0 14 0" fill="#122d3d"/>
+  <text x="32" y="57" class="heading light">What happened on the second interruption?</text>
+  <text x="1086" y="54" class="small" text-anchor="end" style="fill:#99ebcf">LOCAL WEBSOCKET</text>
+  <text x="32" y="131" class="small muted">TEST CASE</text>
+  <text x="270" y="131" class="small muted">FIRST OBSERVATION</text>
+  <text x="580" y="131" class="small muted">NEXT OBSERVATION</text>
+  <text x="1084" y="131" class="small muted" text-anchor="end">REPLY C</text>
+  <rect x="18" y="149" width="1084" height="94" rx="10" fill="#faeae3"/>
+  <rect x="18" y="253" width="1084" height="94" rx="10" fill="#dff2eb"/>
+  <g class="event">
+    <text x="33" y="187">stale_gate</text>
+    <text x="270" y="187">C arrives</text>
+    <text x="580" y="187">ACK 2 begins</text>
+    <text x="1084" y="204" class="fail" text-anchor="end">80.718 ms early</text>
+    <text x="33" y="291">both_gated</text>
+    <text x="270" y="291">ACK 2 completes</text>
+    <text x="580" y="291">C arrives</text>
+    <text x="1084" y="308" class="pass" text-anchor="end">0.230 ms later</text>
+  </g>
+  <g class="stamp">
+    <text x="33" y="219" class="small fail">FAIL</text>
+    <text x="270" y="219" class="stamp">#141 · 84,611 µs</text>
+    <text x="580" y="219" class="stamp">#145 · 165,329 µs</text>
+    <text x="33" y="323" class="small pass">PASS</text>
+    <text x="270" y="323" class="stamp">#142 · 164,836 µs</text>
+    <text x="580" y="323" class="stamp">#143 · 165,066 µs</text>
+  </g>
+  <path d="M478 196h60m-10-9 10 9-10 9m-50 95h60m-10-9 10 9-10 9" stroke="#4c6c79" stroke-width="2.5" fill="none"/>
+  <text x="32" y="386" font-size="18" class="muted">Each row uses its own peer clock. The arrows show event order. ACK means clear acknowledgement.</text>
+</svg>
