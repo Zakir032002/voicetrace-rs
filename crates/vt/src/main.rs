@@ -11,6 +11,7 @@ use std::{
 use tokio::net::TcpListener;
 use vt_wire::{Outcome, serve, serve_once_captured};
 
+mod external_peer;
 mod replay;
 mod report;
 mod shrink;
@@ -208,6 +209,15 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (result, failure) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("audit") => (run_audit(args), ExitCode::from(2)),
+        Some("test") => {
+            return match external_peer::run(args) {
+                Ok(code) => ExitCode::from(code),
+                Err(label) => {
+                    eprintln!("vt: {label}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Some(command @ ("replay" | "shrink" | "demo")) => {
             let run = match command {
                 "replay" => replay::run,
@@ -234,10 +244,11 @@ fn main() -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "{SERVE_USAGE}\n{AUDIT_USAGE}\n{}\n{}\n{}",
+                "{SERVE_USAGE}\n{AUDIT_USAGE}\n{}\n{}\n{}\n{}",
                 replay::USAGE,
                 shrink::SHRINK_USAGE,
-                shrink::DEMO_USAGE
+                shrink::DEMO_USAGE,
+                external_peer::USAGE
             );
             return ExitCode::FAILURE;
         }
