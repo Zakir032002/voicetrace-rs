@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf, process::Command, time::Duration};
+use std::{fs, future::Future, path::PathBuf, process::Command, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
@@ -127,6 +127,18 @@ struct Output {
 }
 
 async fn run(case: Case) -> Output {
+    capture("python-example-v1", "--ack-delay-ms", "250", |listener| {
+        application(listener, case)
+    })
+    .await
+}
+
+async fn capture<F: Future<Output = String>>(
+    fixture: &'static str,
+    delay_flag: &'static str,
+    delays: &'static str,
+    app: impl FnOnce(TcpListener) -> F,
+) -> Output {
     timeout(Duration::from_secs(10), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = format!("ws://{}/media", listener.local_addr().unwrap());
@@ -142,16 +154,16 @@ async fn run(case: Case) -> Output {
                     "--profile",
                     "vobiz-barge-in",
                     "--fixture",
-                    "python-example-v1",
-                    "--ack-delay-ms",
-                    "250",
+                    fixture,
+                    delay_flag,
+                    delays,
                     "--out",
                 ])
                 .arg(child_path)
                 .output()
                 .unwrap()
         });
-        let stream = application(listener, case).await;
+        let stream = app(listener).await;
         let result = child.await.unwrap();
         let report = read(out.join("report.json"));
         let log = fs::read_to_string(out.join("peer.jsonl")).unwrap();
@@ -163,7 +175,9 @@ async fn run(case: Case) -> Output {
         ] {
             assert!(!artifact.contains(&stream));
             assert!(!artifact.contains(PRIVATE_MARKER));
-            assert!(!artifact.contains(&STANDARD.encode([0xde; 160])));
+            for tag in [0xde, 0x5e, 0x3c] {
+                assert!(!artifact.contains(&STANDARD.encode([tag; 160])));
+            }
             assert!(!artifact.contains(&target));
         }
         Output {
@@ -265,5 +279,334 @@ fn refuses_overwrites_and_unsafe_destinations() {
         assert!(!result.status.success());
         assert!(!out.exists());
         assert!(!String::from_utf8_lossy(&result.stderr).contains(url));
+    }
+}
+const MARKER_A: &str = "private-cancelled-marker-a";
+const MARKER_B: &str = "private-cancelled-marker-b";
+const MARKER_C: &str = "private-completed-marker-c";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TwoCase {
+    Gated,
+    EarlyC,
+    EarlyB,
+    OmitSecondWithoutC,
+    OmitSecondWithC,
+    Overlap,
+    FirstOnly,
+    RetiredB,
+}
+
+impl TwoCase {
+    fn has_second_clear(self) -> bool {
+        !matches!(self, Self::Overlap | Self::FirstOnly)
+    }
+
+    fn omits_ack(self) -> bool {
+        matches!(self, Self::OmitSecondWithoutC | Self::OmitSecondWithC)
+    }
+}
+
+async fn two_turn_application(listener: TcpListener, case: TwoCase) -> String {
+    let (stream, _) = listener.accept().await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    let mut socket = accept_async(stream).await.unwrap();
+    let start = message(&mut socket).await;
+    let stream = start["start"]["streamId"].as_str().unwrap();
+    let clear = json!({"event":"clearAudio","streamId":stream});
+    let ack = json!({"event":"clearedAudio","streamId":stream});
+    let marker = |name| json!({"event":"checkpoint","streamId":stream,"name":name});
+
+    audio(&mut socket, stream, 0xde, 100).await;
+    send(&mut socket, marker(MARKER_A)).await;
+    assert_eq!(message(&mut socket).await["event"], "media");
+    send(&mut socket, clear.clone()).await;
+    if case == TwoCase::Overlap {
+        send(&mut socket, clear.clone()).await;
+    }
+    if case == TwoCase::EarlyB {
+        audio(&mut socket, stream, 0x5e, 30).await;
+        send(&mut socket, marker(MARKER_B)).await;
+    }
+    assert_eq!(until(&mut socket, "clearedAudio").await, ack);
+    if case != TwoCase::EarlyB {
+        audio(&mut socket, stream, 0x5e, 30).await;
+        send(&mut socket, marker(MARKER_B)).await;
+    }
+
+    let mut played = Vec::new();
+    if case.has_second_clear() {
+        send(&mut socket, clear).await;
+        if matches!(case, TwoCase::EarlyC | TwoCase::OmitSecondWithC) {
+            audio(&mut socket, stream, 0x3c, 2).await;
+            send(&mut socket, marker(MARKER_C)).await;
+        }
+        if !case.omits_ack() {
+            loop {
+                let value = message(&mut socket).await;
+                match value["event"].as_str() {
+                    Some("clearedAudio") => {
+                        assert_eq!(value, ack);
+                        break;
+                    }
+                    Some("media") => {}
+                    Some("playedStream") => played.push(value),
+                    other => panic!("unexpected peer event {other:?} in {case:?}"),
+                }
+            }
+        }
+        if matches!(case, TwoCase::Gated | TwoCase::EarlyB | TwoCase::RetiredB) {
+            if case == TwoCase::RetiredB {
+                audio(&mut socket, stream, 0x5e, 1).await;
+            }
+            audio(&mut socket, stream, 0x3c, 2).await;
+            send(&mut socket, marker(MARKER_C)).await;
+        }
+    }
+
+    let expected_marker = match case {
+        TwoCase::Overlap | TwoCase::FirstOnly => Some(MARKER_B),
+        TwoCase::OmitSecondWithoutC => None,
+        _ => Some(MARKER_C),
+    };
+    loop {
+        match socket.next().await.expect("peer close").unwrap() {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                match value["event"].as_str() {
+                    Some("media") => {}
+                    Some("playedStream") => played.push(value),
+                    other => panic!("unexpected peer event {other:?} in {case:?}"),
+                }
+            }
+            Message::Close(_) => {
+                socket.flush().await.unwrap();
+                break;
+            }
+            _ => panic!("unexpected WebSocket frame"),
+        }
+    }
+    let expected: Vec<_> = expected_marker
+        .into_iter()
+        .map(|name| json!({"event":"playedStream","name":name}))
+        .collect();
+    assert_eq!(played, expected, "{case:?}");
+    stream.to_owned()
+}
+
+fn us(point: &Value) -> u64 {
+    point["us"].as_u64().unwrap()
+}
+
+fn seq(point: &Value) -> u64 {
+    point["seq"].as_u64().unwrap()
+}
+
+fn assert_point(rows: &[Value], point: &Value, event: &str, turn: Option<&str>) {
+    let row = &rows[(seq(point) - 1) as usize];
+    assert_eq!(seq(row), seq(point));
+    assert_eq!(us(row), us(point));
+    assert_eq!(row["event"], event);
+    if let Some(turn) = turn {
+        assert_eq!(row["turn"], turn);
+    }
+}
+
+#[tokio::test]
+async fn two_clear_loopback_matrix() {
+    let mut tests = tokio::task::JoinSet::new();
+    for (case, exit, code) in [
+        (TwoCase::Gated, 0, "all_cycles_pass"),
+        (TwoCase::EarlyC, 1, "observed_before_ack"),
+        (TwoCase::EarlyB, 1, "observed_before_ack"),
+        (TwoCase::OmitSecondWithoutC, 2, "no_replacement_observed"),
+        (TwoCase::OmitSecondWithC, 1, "observed_without_ack"),
+        (TwoCase::Overlap, 2, "ambiguous_clear"),
+        (TwoCase::FirstOnly, 2, "missing_cycle"),
+        (TwoCase::RetiredB, 1, "retired_turn_audio"),
+    ] {
+        tests.spawn(async move {
+            let delays = if case.omits_ack() {
+                "250,none"
+            } else {
+                "250,250"
+            };
+            let output = capture("two-clear-v1", "--ack-delays-ms", delays, |socket| {
+                two_turn_application(socket, case)
+            })
+            .await;
+
+            let report = &output.report;
+            assert_eq!(output.exit, exit, "{case:?} {report}");
+            assert_eq!(
+                report["verdict"],
+                ["PASS", "FAIL", "INCONCLUSIVE"][exit as usize]
+            );
+            assert_eq!(report["code"], code, "{case:?}");
+            assert_eq!(report["source"], "external_loopback");
+            assert_eq!(report["dropped"], 0);
+            assert_eq!(report["protocol"]["verdict"], "PASS");
+            assert_eq!(report["ordering"]["code"], code);
+            let rows = &output.rows;
+            for (index, row) in rows.iter().enumerate() {
+                assert_eq!(seq(row), index as u64 + 1);
+                if index > 0 {
+                    assert!(us(row) >= us(&rows[index - 1]));
+                }
+            }
+            for marker in [MARKER_A, MARKER_B, MARKER_C] {
+                assert!(!report.to_string().contains(marker));
+                assert!(!rows.iter().any(|row| row.to_string().contains(marker)));
+            }
+            let audio_count = |turn| {
+                rows.iter()
+                    .filter(|r| r["event"] == "audio_rx" && r["turn"] == turn)
+                    .count()
+            };
+            assert_eq!(audio_count("a"), 100);
+            assert_eq!(
+                audio_count("b"),
+                if case == TwoCase::RetiredB { 31 } else { 30 }
+            );
+            let c_expected = case.has_second_clear() && case != TwoCase::OmitSecondWithoutC;
+            assert_eq!(audio_count("c"), if c_expected { 2 } else { 0 });
+            let count = |event| rows.iter().filter(|r| r["event"] == event).count();
+            assert_eq!(
+                count("additional_clear_rx"),
+                usize::from(case == TwoCase::Overlap)
+            );
+            let ack_count = 1 + usize::from(case.has_second_clear() && !case.omits_ack());
+            assert_eq!(count("ack_begin"), ack_count);
+            assert_eq!(count("ack_done"), ack_count);
+            assert_eq!(rows.last().unwrap()["event"], "peer_closed");
+            let cancelled: Vec<_> = rows
+                .iter()
+                .filter(|r| r["event"] == "marker_cancelled")
+                .map(|r| r["marker"].as_u64().unwrap())
+                .collect();
+            assert_eq!(
+                cancelled,
+                if case.has_second_clear() {
+                    vec![1, 2]
+                } else {
+                    vec![1]
+                }
+            );
+
+            let cycles = report["cycles"].as_array().unwrap();
+            assert_eq!(cycles.len(), 1 + usize::from(case.has_second_clear()));
+            for (index, cycle) in cycles.iter().enumerate() {
+                assert_eq!(cycle["cycle"], index + 1);
+                let w = &cycle["witness"];
+                let clear = &w["clear_rx"];
+                let first = &w["first_rx"];
+                let begin = &w["ack_begin"];
+                let done = &w["ack_done"];
+                assert_point(rows, clear, "clear_rx", None);
+                if index == 1 {
+                    assert!(seq(clear) > seq(&cycles[0]["witness"]["ack_done"]));
+                }
+                if index == 0 || c_expected {
+                    let turn = ["b", "c"][index];
+                    assert_point(rows, first, "audio_rx", Some(turn));
+                    assert!(seq(clear) < seq(first));
+                    assert_eq!(
+                        seq(first),
+                        seq(rows
+                            .iter()
+                            .find(|row| row["event"] == "audio_rx"
+                                && row["turn"] == turn
+                                && seq(row) > seq(clear))
+                            .unwrap())
+                    );
+                } else {
+                    assert!(first.is_null());
+                }
+                if index == 1 && case.omits_ack() {
+                    assert!(begin.is_null() && done.is_null());
+                    assert_eq!(cycle["code"], code);
+                    assert!(cycle["early_by_us"].is_null());
+                    continue;
+                }
+                assert_point(rows, begin, "ack_begin", None);
+                assert_point(rows, done, "ack_done", None);
+                assert!(seq(clear) < seq(begin) && seq(begin) < seq(done));
+                assert!(us(begin) - us(clear) >= 250_000);
+                if (index == 0 && case == TwoCase::EarlyB)
+                    || (index == 1 && case == TwoCase::EarlyC)
+                {
+                    assert_eq!(cycle["code"], "observed_before_ack");
+                    assert!(seq(first) < seq(begin));
+                    assert_eq!(cycle["early_by_us"], us(begin) - us(first));
+                } else {
+                    assert_eq!(cycle["code"], "observed_after_ack");
+                    assert!(seq(done) < seq(first));
+                    assert!(cycle["early_by_us"].is_null());
+                }
+            }
+            let retired = &report["retired_b_rx"];
+            if case == TwoCase::RetiredB {
+                assert_point(rows, retired, "audio_rx", Some("b"));
+                let w = &cycles[1]["witness"];
+                assert!(seq(&w["ack_done"]) < seq(retired) && seq(retired) < seq(&w["first_rx"]));
+            } else {
+                assert!(retired.is_null());
+            }
+            println!(
+                "{case:?} {} {code} cycles={} retired_b={retired}",
+                report["verdict"], report["cycles"]
+            );
+        });
+    }
+    while let Some(result) = tests.join_next().await {
+        result.unwrap();
+    }
+}
+
+#[test]
+fn two_clear_requires_exactly_two_exclusive_delays() {
+    let work = tempfile::tempdir().unwrap();
+    for flags in [
+        vec!["--fixture", "two-clear-v1"],
+        vec!["--fixture", "two-clear-v1", "--ack-delay-ms", "8"],
+        vec!["--fixture", "two-clear-v1", "--ack-delays-ms", "80"],
+        vec!["--fixture", "two-clear-v1", "--ack-delays-ms", "80,80,"],
+        vec!["--fixture", "two-clear-v1", "--ack-delays-ms", ",80"],
+        vec!["--fixture", "two-clear-v1", "--ack-delays-ms", "80, 80"],
+        vec!["--fixture", "two-clear-v1", "--ack-delays-ms", "80,+80"],
+        vec!["--fixture", "two-clear-v1", "--ack-delays-ms", "80,1001"],
+        vec![
+            "--fixture",
+            "two-clear-v1",
+            "--ack-delays-ms",
+            "80,none",
+            "--ack-delay-ms",
+            "8",
+        ],
+        vec![
+            "--fixture",
+            "two-clear-v1",
+            "--ack-delay-ms",
+            "none",
+            "--ack-delays-ms",
+            "80,none",
+        ],
+        vec!["--fixture", "python-example-v1", "--ack-delays-ms", "80,80"],
+        vec!["--ack-delays-ms", "80,80"],
+    ] {
+        let out = work.path().join("invalid");
+        let result = Command::new(env!("CARGO_BIN_EXE_vt"))
+            .args([
+                "test",
+                "ws://127.0.0.1:1/media",
+                "--profile",
+                "vobiz-barge-in",
+            ])
+            .args(&flags)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!result.status.success() && !out.exists(), "{flags:?}");
     }
 }

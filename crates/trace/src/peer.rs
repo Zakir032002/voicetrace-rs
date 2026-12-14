@@ -16,6 +16,7 @@ pub struct Point {
 pub enum Turn {
     A,
     B,
+    C,
     Unknown,
 }
 

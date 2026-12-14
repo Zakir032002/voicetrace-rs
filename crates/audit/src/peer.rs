@@ -1,5 +1,8 @@
 //! Evaluate peer observations without inferring application state.
 
+mod multi;
+pub use multi::{Cycle, CycleWitness, MultiReport, evaluate_two};
+
 use std::collections::BTreeMap;
 
 use serde::Serialize;
@@ -65,7 +68,7 @@ struct Facts {
     first_problem: Option<Problem>,
 }
 
-pub fn evaluate(evidence: &Evidence) -> Report {
+fn scan(evidence: &Evidence, accepts_c: bool) -> Facts {
     let mut facts = Facts::default();
     let mut pending_markers = BTreeMap::new();
     for row in evidence.rows() {
@@ -81,7 +84,8 @@ pub fn evaluate(evidence: &Evidence) -> Report {
                         facts.counts.b += 1;
                         facts.witness.first_b_rx.get_or_insert(row.at);
                     }
-                    Turn::Unknown => facts.counts.unknown += 1,
+                    Turn::C if accepts_c => {}
+                    Turn::C | Turn::Unknown => facts.counts.unknown += 1,
                 }
             }
             Event::CheckpointRx {
@@ -128,7 +132,11 @@ pub fn evaluate(evidence: &Evidence) -> Report {
         }
     }
 
-    let protocol = facts.first_problem.map_or_else(
+    facts
+}
+
+fn protocol(evidence: &Evidence, facts: &Facts) -> Finding {
+    facts.first_problem.map_or_else(
         || {
             if evidence.end == End::WindowComplete && evidence.dropped() == 0 {
                 Finding::of(Verdict::Pass, "no_protocol_violation_observed")
@@ -137,7 +145,12 @@ pub fn evaluate(evidence: &Evidence) -> Report {
             }
         },
         |problem| Finding::of(Verdict::Fail, problem.code()),
-    );
+    )
+}
+
+pub fn evaluate(evidence: &Evidence) -> Report {
+    let facts = scan(evidence, false);
+    let protocol = protocol(evidence, &facts);
     let (ordering, early_by_us) = ordering(evidence, &facts);
     let finding = if protocol.verdict == Verdict::Fail {
         protocol
@@ -166,14 +179,7 @@ fn ordering(evidence: &Evidence, facts: &Facts) -> (Finding, Option<u64>) {
     if facts.ack_failed {
         return inconclusive("ack_write_failed");
     }
-    let rows = evidence.rows();
-    if evidence.dropped() != 0
-        || rows
-            .iter()
-            .enumerate()
-            .any(|(i, row)| row.at.seq != i as u64 + 1)
-        || rows.windows(2).any(|pair| pair[0].at.us > pair[1].at.us)
-    {
+    if !ledger_intact(evidence) {
         return inconclusive("truncated_evidence");
     }
     if !facts.trigger {
@@ -229,4 +235,14 @@ fn ordering(evidence: &Evidence, facts: &Facts) -> (Finding, Option<u64>) {
         (None, None) => (Finding::of(Verdict::Fail, "observed_before_ack"), None),
         _ => inconclusive("incomplete_ack_evidence"),
     }
+}
+
+fn ledger_intact(evidence: &Evidence) -> bool {
+    let rows = evidence.rows();
+    evidence.dropped() == 0
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(i, row)| row.at.seq == i as u64 + 1)
+        && rows.windows(2).all(|pair| pair[0].at.us <= pair[1].at.us)
 }

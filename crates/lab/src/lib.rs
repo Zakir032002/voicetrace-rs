@@ -1,5 +1,6 @@
 //! Synthetic paired replay using the client engine and the independent offline auditor.
 
+pub mod coalescing;
 mod scenario;
 pub mod shrink;
 mod simulation;
