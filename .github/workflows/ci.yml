@@ -63,7 +63,22 @@ jobs:
           set -euo pipefail
           python3 -m venv target/day8/venv
           target/day8/venv/bin/python -m pip install --disable-pip-version-check --no-deps websockets==16.0
-          target/day8/venv/bin/python scripts/day8/run_day8.py --vt target/debug/vt --out target/day8/ci
+          target/day8/venv/bin/python scripts/day8/run_day8.py --vt target/debug/vt --out target/day10/ci/day8
+
+      - name: Verify Day 10 report from the same Python matrix
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          run=target/day10/ci
+          python=target/day8/venv/bin/python
+          "$python" scripts/day10/build_report.py record "$run"
+          cargo run --quiet --locked -p vt-wire --example mulaw_table > "$run/rust.mulaw"
+          "$python" scripts/day10/build_report.py render "$run" "$run/share"
+          "$python" scripts/day10/check_bundle.py "$run/day8" "$run/share"
+          "$python" scripts/day10/test_bundle.py "$run"
 
   day2-official-smoke:
     runs-on: ubuntu-latest
