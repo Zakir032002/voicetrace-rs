@@ -13,6 +13,28 @@ Start with the HTML report printed by `bash scripts/demo_day10.sh`. This walkthr
 | 30–45 s | Read the `retired_b` entry under the other cases. | Cycle 2 fails because B returned. C still has its own valid `observed_after_ack` ordering. |
 | 45–60 s | Compare `second_ungated` with `second_silent`. | With ACK 2 omitted, observing C establishes a violation. Silence alone leaves the result inconclusive. Neither has a numeric gap. |
 
+## Captured default run
+
+![Generated report showing C arriving 80,632 µs before ACK 2 began in stale_gate and 252 µs after ACK 2 completed in both_gated.](assets/report.png)
+
+This cropped Chromium screenshot uses the default controlled loopback run
+at revision `41ef77046349e882438b6f2356026cf2656a9148`. The independent runner matched 8/8 predictions
+with one pass, four failures and three inconclusive results. In this run,
+early C arrived at sequence 141 and 84,814 µs, before ACK 2 began at
+sequence 145 and 165,446 µs. In the control, ACK 2 completed at sequence 142
+and 164,981 µs, before C at sequence 143 and 165,233 µs.
+
+The terminal replay uses selected lines and time offsets recorded during
+that same local run. Its elapsed time starts with the first case.
+[Watch the recorded terminal output](assets/demo.gif)
+
+The renderer and independent checker now verify retired B throughout
+cycle 2, including frames received after the first C. Both regression
+tests reproduced the contradiction using temporary copies of the
+archived Day 10 Rust ledger. After the fix, all ten report tests
+passed on the archived ledger and the fresh run. Rerendering the
+fresh run reproduced the share folder byte for byte.
+
 ## Check the arithmetic
 
 The [recorded run](day-10-results.md#clean-checkout-result) used a separate peer clock for each case. Sequence numbers resolve ties.
