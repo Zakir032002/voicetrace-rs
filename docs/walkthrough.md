@@ -46,12 +46,12 @@ The [recorded run](day-10-results.md#clean-checkout-result) used a separate peer
 
 A frame observed during an ACK send cannot establish either order. Comparing the two rows as a latency improvement would conflate two runs and two different timing boundaries.
 
-To inspect your own evidence, run from the repository root with the demo environment active. Paste the path ending in `share/index.html` when prompted, omitting the word `Open`. The command prints selected metadata only.
+To inspect your own evidence, run from the repository root with the demo environment active. Paste the path ending in `share/index.html` when prompted, omitting the word `Open`. The command verifies the bundle before printing selected metadata.
 
 ```bash
-read -r -p 'Path to share/index.html > ' REPORT
-RUN="$(dirname "$(dirname "$REPORT")")"
-python scripts/day10/check_bundle.py "$RUN/day8" "$RUN/share"
+read -r -p 'Path to share/index.html > ' REPORT &&
+RUN="$(dirname -- "$(dirname -- "$REPORT")")" &&
+python scripts/day10/check_bundle.py "$RUN/day8" "$RUN/share" &&
 python - "$RUN" <<'PY'
 import json
 import sys
@@ -73,7 +73,18 @@ for name in ("stale_gate", "both_gated", "retired_b"):
 PY
 ```
 
-The manifest detects changed bytes relative to its saved checksums. It cannot authenticate the producer. Keep the original run directory if someone needs to verify witnesses independently.
+## Verify a shared report
+
+Point this command at the share folder to check the saved digests for
+HTML and JSON. Use GNU `sha256sum`.
+
+```bash
+(cd /path/to/share && sha256sum --check --strict SHA256SUMS)
+```
+
+Use a trusted copy of the manifest to verify the files you received.
+Keep the original run directory to check the report's witnesses
+against the event ledger.
 
 ## Architecture
 
