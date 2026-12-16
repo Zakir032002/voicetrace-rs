@@ -46,12 +46,12 @@ The [recorded run](day-10-results.md#clean-checkout-result) used a separate peer
 
 A frame observed during an ACK send cannot establish either order. Comparing the two rows as a latency improvement would conflate two runs and two different timing boundaries.
 
-To inspect your own evidence, run from the repository root with the demo environment active. Paste the path ending in `share/index.html` when prompted, omitting the word `Open`. The command prints selected metadata only.
+To inspect your own evidence, run from the repository root with the demo environment active. Paste the path ending in `share/index.html` when prompted, omitting the word `Open`. The command verifies the bundle before printing selected metadata.
 
 ```bash
-read -r -p 'Path to share/index.html > ' REPORT
-RUN="$(dirname "$(dirname "$REPORT")")"
-python scripts/day10/check_bundle.py "$RUN/day8" "$RUN/share"
+read -r -p 'Path to share/index.html > ' REPORT &&
+RUN="$(dirname -- "$(dirname -- "$REPORT")")" &&
+python scripts/day10/check_bundle.py "$RUN/day8" "$RUN/share" &&
 python - "$RUN" <<'PY'
 import json
 import sys
