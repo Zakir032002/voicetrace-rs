@@ -39,7 +39,7 @@ Bundle matches all 8 reports. Early C and retired B witnesses checked.
 | `retired_b` | C arrives in order, but a frame of B returns after the second clear. The cycle fails. |
 | `second_silent` | Neither C nor ACK 2 appears. The peer cannot tell why the application stayed silent. |
 
-The [one-minute walkthrough](docs/walkthrough.md) follows the report down to individual events. The share folder contains HTML, JSON and checksums. Keep raw ledgers and local build files outside the shared bundle.
+The [one-minute walkthrough](docs/walkthrough.md) follows the report down to individual events. The share folder contains HTML, JSON and checksums. Keep raw ledgers and local build files outside the shared bundle. [Verify a shared report](docs/walkthrough.md#verify-a-shared-report)
 
 ## Choose an experiment
 

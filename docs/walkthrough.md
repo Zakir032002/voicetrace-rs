@@ -73,7 +73,18 @@ for name in ("stale_gate", "both_gated", "retired_b"):
 PY
 ```
 
-The manifest detects changed bytes relative to its saved checksums. It cannot authenticate the producer. Keep the original run directory if someone needs to verify witnesses independently.
+## Verify a shared report
+
+Point this command at the share folder to check the saved digests for
+HTML and JSON. Use GNU `sha256sum`.
+
+```bash
+(cd /path/to/share && sha256sum --check --strict SHA256SUMS)
+```
+
+Use a trusted copy of the manifest to verify the files you received.
+Keep the original run directory to check the report's witnesses
+against the event ledger.
 
 ## Architecture
 
